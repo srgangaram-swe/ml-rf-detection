@@ -1,0 +1,276 @@
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from .config import Config
+from .simulate import simulate_conditions
+from .features import build_dataset_mp
+from .cfar import threshold_for_pfa
+from .ml import make_model, fit_model, score_model
+from .metrics import (
+    group_metrics_by_condition,
+    roc_and_auc,
+    threshold_for_fixed_pfa,
+    pd_pfa_at_threshold,
+)
+from .eda import save_basic_eda
+
+
+def split_by_trial(df: pd.DataFrame, train_frac: float, val_frac: float, test_frac: float, seed: int):
+    """
+    Row-wise split (fast). Recommended upgrade: add trial_id and do a grouped split to prevent leakage.
+    """
+    total = train_frac + val_frac + test_frac
+    if not np.isclose(total, 1.0):
+        raise ValueError(f"train/val/test fractions must sum to 1. Got {total}")
+
+    rng = np.random.default_rng(seed)
+    idx = rng.permutation(len(df))
+    n = len(df)
+    n_train = int(train_frac * n)
+    n_val = int(val_frac * n)
+
+    train_idx = idx[:n_train]
+    val_idx = idx[n_train : n_train + n_val]
+    test_idx = idx[n_train + n_val :]
+
+    return df.iloc[train_idx].copy(), df.iloc[val_idx].copy(), df.iloc[test_idx].copy()
+
+
+def _safe_write_parquet_or_csv(df: pd.DataFrame, parquet_path: Path, csv_path: Path) -> None:
+    """
+    Prefer Parquet; fall back to CSV if pyarrow/fastparquet isn't installed.
+    """
+    try:
+        df.to_parquet(parquet_path, index=False)
+        print(f"[io] Wrote {parquet_path}")
+    except Exception as e:
+        print("[io] Parquet unavailable (missing pyarrow/fastparquet). Falling back to CSV.")
+        print(f"[io] Reason: {e}")
+        df.to_csv(csv_path, index=False)
+        print(f"[io] Wrote {csv_path}")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--config", required=True)
+    args = ap.parse_args()
+
+    cfg = Config.load(args.config)
+    seed = int(cfg.get("seed", 0))
+
+    out_root = Path(cfg.get("outputs.root", "outputs"))
+    out_root.mkdir(parents=True, exist_ok=True)
+
+    # -------------------------
+    # Stage: Simulate trials
+    # -------------------------
+    sim = cfg.get("simulation")
+    sweep = cfg.get("sweep")
+
+    print("[stage] Simulating trials...")
+    trials = simulate_conditions(
+        seed=seed,
+        n_trials_per_condition=int(sim["n_trials_per_condition"]),
+        n_cells=int(sim["n_cells"]),
+        p_target=float(sim["p_target"]),
+        noise_sigma=float(sim["noise"]["sigma"]),
+        snr_db_values=list(map(float, sweep["snr_db"])),
+        interference_db_values=list(map(float, sweep["interference_db"])),
+        target_peak_amp=float(sim["target"]["peak_amp"]),
+        target_width_sigma_cells=float(sim["target"]["width_sigma_cells"]),
+        interference_type=str(sim["interference"]["type"]),
+        burst_prob=float(sim["interference"]["burst_prob"]),
+        tone_cycles=float(sim["interference"]["tone_cycles"]),
+    )
+    print(f"[stage] Simulated {len(trials):,} trials")
+
+    # Rough row estimate so you aren't flying blind
+    n_cells = int(sim["n_cells"])
+    n_train = int(cfg.get("cfar.n_train"))
+    n_guard = int(cfg.get("cfar.n_guard"))
+    valid_per_trial = max(0, n_cells - 2 * (n_train + n_guard + 1))
+    est_rows = len(trials) * valid_per_trial
+    print(f"[stage] Estimated dataset rows ~ {est_rows:,} (valid CUTs per trial ~ {valid_per_trial})")
+
+    # -------------------------
+    # Stage: Build dataset (MP)
+    # -------------------------
+    print("[stage] Building dataset (features)...")
+    runtime = cfg.get("runtime", {}) or {}
+    n_jobs = int(runtime.get("n_jobs", -1))
+    chunksize = int(runtime.get("mp_chunksize", 50))
+
+    cfar_cfg = cfg.get("cfar")
+    df = build_dataset_mp(
+        trials,
+        n_train=int(cfar_cfg["n_train"]),
+        n_guard=int(cfar_cfg["n_guard"]),
+        n_jobs=n_jobs,
+        chunksize=chunksize,
+    )
+    print(f"[stage] Dataset built: {len(df):,} rows")
+
+    _safe_write_parquet_or_csv(
+        df,
+        parquet_path=out_root / "dataset.parquet",
+        csv_path=out_root / "dataset.csv",
+    )
+
+    # -------------------------
+    # Stage: EDA
+    # -------------------------
+    print("[stage] EDA...")
+    save_basic_eda(df, out_root / "eda", max_rows=int(cfg.get("eda.max_rows_for_pairplots", 8000)))
+    print("[stage] EDA artifacts written")
+
+    # -------------------------
+    # Stage: Split
+    # -------------------------
+    ds_cfg = cfg.get("dataset")
+    train_df, val_df, test_df = split_by_trial(
+        df,
+        train_frac=float(ds_cfg["train_frac"]),
+        val_frac=float(ds_cfg["val_frac"]),
+        test_frac=float(ds_cfg["test_frac"]),
+        seed=seed,
+    )
+    print(f"[stage] Split sizes: train={len(train_df):,} val={len(val_df):,} test={len(test_df):,}")
+
+    # -------------------------
+    # Stage: CFAR baseline
+    # -------------------------
+    # We use the engineered ratio as a CFAR-like statistic for apples-to-apples comparison
+    train_df["cfar_score"] = train_df["ratio_cut_train_mean"]
+    val_df["cfar_score"] = val_df["ratio_cut_train_mean"]
+    test_df["cfar_score"] = test_df["ratio_cut_train_mean"]
+
+    pfa_target = float(cfar_cfg["pfa_target"])
+    print(f"[stage] Calibrating CFAR threshold for Pfa={pfa_target:g} on TRAIN noise-only...")
+    thr_cfar = threshold_for_pfa(
+        train_df.loc[train_df["y"] == 0, "cfar_score"].to_numpy(),
+        pfa_target,
+    )
+    print(f"[stage] CFAR threshold: {thr_cfar:.6g}")
+
+    # -------------------------
+    # Stage: ML model
+    # -------------------------
+    feature_cols = [
+        "cut_power",
+        "log_cut_power",
+        "train_mean",
+        "train_median",
+        "train_std",
+        "ratio_cut_train_mean",
+        "ratio_cut_train_median",
+        "guard_mean",
+        "snr_db",
+        "interference_db",
+    ]
+
+    print("[stage] Training RandomForest...")
+    X_train = train_df[feature_cols].to_numpy()
+    y_train = train_df["y"].to_numpy()
+
+    model = make_model(cfg.get("ml"))
+    model = fit_model(model, X_train, y_train)
+
+    print("[stage] Scoring splits...")
+    train_df["ml_score"] = score_model(model, train_df[feature_cols].to_numpy())
+    val_df["ml_score"] = score_model(model, val_df[feature_cols].to_numpy())
+    test_df["ml_score"] = score_model(model, test_df[feature_cols].to_numpy())
+
+    print(f"[stage] Calibrating ML threshold for Pfa={pfa_target:g} on TRAIN noise-only...")
+    thr_ml = threshold_for_fixed_pfa(train_df["y"].to_numpy(), train_df["ml_score"].to_numpy(), pfa_target)
+    print(f"[stage] ML threshold: {thr_ml:.6g}")
+
+    # -------------------------
+    # Stage: Overall ROC/AUC + headline Pd/Pfa
+    # -------------------------
+    print("[stage] Evaluating overall test metrics + ROC plots...")
+    overall = {}
+    for name, d in [("cfar", test_df), ("ml", test_df)]:
+        if name == "cfar":
+            y_score = d["cfar_score"].to_numpy()
+            thr = thr_cfar
+        else:
+            y_score = d["ml_score"].to_numpy()
+            thr = thr_ml
+
+        y_true = d["y"].to_numpy()
+        pd_val, pfa_val = pd_pfa_at_threshold(y_true, y_score, thr)
+        fpr, tpr, _, auc_val = roc_and_auc(y_true, y_score)
+        overall[name] = {"pd": pd_val, "pfa": pfa_val, "auc": auc_val}
+
+        import matplotlib.pyplot as plt
+
+        plt.figure()
+        plt.plot(fpr, tpr)
+        plt.xlabel("False Positive Rate (Pfa)")
+        plt.ylabel("True Positive Rate (Pd)")
+        plt.title(f"ROC - {name.upper()} (AUC={auc_val:.3f})")
+        plt.tight_layout()
+        plt.savefig(out_root / f"roc_{name}.png", dpi=170)
+        plt.close()
+
+    # -------------------------
+    # Stage: Condition-wise metrics
+    # -------------------------
+    print("[stage] Computing condition-wise metrics (Pd@fixedPfa, AUC)...")
+    _safe_write_parquet_or_csv(
+        test_df,
+        parquet_path=out_root / "test_scored.parquet",
+        csv_path=out_root / "test_scored.csv",
+    )
+
+    cfar_group = group_metrics_by_condition(test_df, "cfar_score", pfa_target)
+    ml_group = group_metrics_by_condition(test_df, "ml_score", pfa_target)
+
+    cfar_gdf = pd.DataFrame(cfar_group).sort_values(["interference_db", "snr_db"])
+    ml_gdf = pd.DataFrame(ml_group).sort_values(["interference_db", "snr_db"])
+
+    cfar_gdf.to_csv(out_root / "metrics_by_condition_cfar.csv", index=False)
+    ml_gdf.to_csv(out_root / "metrics_by_condition_ml.csv", index=False)
+    print("[stage] Wrote metrics_by_condition_*.csv")
+
+    # Plot Pd vs SNR for each interference level
+    print("[stage] Plotting Pd vs SNR curves...")
+    import matplotlib.pyplot as plt
+
+    for interf_db in sorted(test_df["interference_db"].unique()):
+        sub_c = cfar_gdf[cfar_gdf["interference_db"] == interf_db]
+        sub_m = ml_gdf[ml_gdf["interference_db"] == interf_db]
+
+        plt.figure()
+        plt.plot(sub_c["snr_db"], sub_c["pd_at_fixed_pfa"], marker="o", label="CA-CFAR")
+        plt.plot(sub_m["snr_db"], sub_m["pd_at_fixed_pfa"], marker="o", label="RandomForest")
+        plt.xlabel("SNR (dB)")
+        plt.ylabel(f"Pd at fixed Pfa={pfa_target:g}")
+        plt.title(f"Pd vs SNR @ interference={interf_db} dB")
+        plt.legend()
+        plt.tight_layout()
+        plt.savefig(out_root / f"pd_vs_snr_interf_{int(interf_db)}.png", dpi=170)
+        plt.close()
+
+    # -------------------------
+    # Stage: Summary
+    # -------------------------
+    summary_path = out_root / "summary.txt"
+    with summary_path.open("w", encoding="utf-8") as f:
+        f.write("=== Overall test metrics (thresholds picked on train at fixed Pfa) ===\n")
+        f.write(f"CFAR thr: {thr_cfar:.6g}\n")
+        f.write(f"ML thr:   {thr_ml:.6g}\n\n")
+        for k, v in overall.items():
+            f.write(f"{k.upper()}: Pd={v['pd']:.4f}  Pfa={v['pfa']:.6g}  AUC={v['auc']:.4f}\n")
+
+    print(summary_path.read_text(encoding="utf-8"))
+    print(f"[done] Artifacts written to: {out_root.resolve()}")
+
+
+if __name__ == "__main__":
+    main()

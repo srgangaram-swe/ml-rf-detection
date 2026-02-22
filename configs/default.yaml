@@ -1,0 +1,44 @@
+seed: 123
+
+simulation:
+  n_trials_per_condition: 2000         # per (snr_db, interf_db)
+  n_cells: 256                         # "range bins" per trial
+  p_target: 0.5                        # probability target present
+  target:
+    width_sigma_cells: 1.2             # gaussian target spread across bins
+    peak_amp: 1.0                      # base amplitude before SNR scaling
+  noise:
+    sigma: 1.0                         # AWGN std (complex)
+  interference:
+    type: "tone"                       # "tone" or "burst"
+    burst_prob: 0.08                   # only used if type="burst"
+    tone_cycles: 13                    # sinusoidal across bins (range ripple)
+
+sweep:
+  snr_db: [-20, -16, -12, -8, -4, 0, 4, 8, 12]
+  interference_db: [-30, -20, -10, 0, 10]  # relative to noise power
+
+dataset:
+  train_frac: 0.70
+  val_frac: 0.15
+  test_frac: 0.15
+
+cfar:
+  n_train: 24
+  n_guard: 4
+  pfa_target: 0.001                    # CFAR threshold set to hit this on train noise-only
+
+ml:
+  model: "random_forest"
+  random_forest:
+    n_estimators: 300
+    max_depth: null
+    min_samples_leaf: 2
+    class_weight: "balanced"
+    n_jobs: -1
+
+eda:
+  max_rows_for_pairplots: 8000         # avoid huge plot generation
+
+outputs:
+  root: "outputs"

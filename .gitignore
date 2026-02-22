@@ -1,0 +1,20 @@
+# venv
+.venv/
+venv/
+
+# python junk
+__pycache__/
+*.py[cod]
+
+# outputs / generated artifacts
+outputs/
+*.parquet
+*.csv
+*.png
+*.pdf
+
+# notebooks checkpoints
+.ipynb_checkpoints/
+
+# macOS
+.DS_Store
