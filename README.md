@@ -1,93 +1,233 @@
-# Rf Detection Pipeline
+# RF Detection Pipeline: CA-CFAR vs Random Forest (Synthetic RF)
 
+This repository contains my end-to-end experimental pipeline for studying how **classical statistical detection** (CA-CFAR) compares to a **machine-learning detector** (Random Forest) as **SNR decreases** and **interference power increases** in a controlled, synthetic RF environment.
 
+We generate synthetic RF / radar-like range-window data under an **AWGN** noise model, inject controlled **SNR** and **interference** levels, run both detectors, and evaluate detection performance using standard metrics: **Pd**, **Pfa**, **Pd at fixed Pfa**, and **ROC/AUC**. We also generate EDA artifacts to validate dataset integrity (class balance, score separability) and robustness degradation across the full SNR–interference grid.
 
-## Getting started
+---
 
-To make it easy for you to get started with GitLab, here's a list of recommended next steps.
+## Research Context
 
-Already a pro? Just edit this README.md and make it your own. Want to make it easy? [Use the template at the bottom](#editing-this-readme)!
+### Refined research question
 
-## Add your files
+**How does detection performance, measured by probability of detection at a fixed false-alarm rate (Pfa = 1e-3), degrade for CA-CFAR compared to a Random Forest classifier as SNR decreases and interference power increases under an AWGN noise model?**
 
-* [Create](https://docs.gitlab.com/user/project/repository/web_editor/#create-a-file) or [upload](https://docs.gitlab.com/user/project/repository/web_editor/#upload-a-file) files
-* [Add files using the command line](https://docs.gitlab.com/topics/git/add_files/#add-files-to-a-git-repository) or push an existing Git repository with the following command:
+This is intentionally framed as an open question focused on *degradation behavior* across environmental stressors, rather than a yes/no “which is better?” claim.
+
+### Hypotheses (testable)
+
+* **H1 (Low-SNR advantage):** At fixed Pfa = 1e-3, Random Forest achieves higher Pd than CA-CFAR in the low-to-moderate SNR regime (e.g., SNR ≤ −8 dB).
+* **H2 (Interference robustness):** For a fixed SNR, Pd degrades more rapidly with increasing interference power for CA-CFAR than for Random Forest.
+* **H3 (Global separability):** Random Forest yields higher AUC than CA-CFAR across the full ROC operating range.
+
+---
+
+## Repository Layout
 
 ```
-cd existing_repo
-git remote add origin https://lobogit.unm.edu/srgangaram/rf-detection-pipeline.git
-git branch -M main
-git push -uf origin main
+rf-detection-pipeline/
+  configs/
+    default.yaml                  # Experiment configuration (SNR grid, interference grid, dataset sizes, etc.)
+  src/
+    config.py                     # Config loader
+    simulate.py                   # Synthetic RF generation (AWGN + interference injection)
+    cfar.py                       # CA-CFAR implementation
+    features.py                   # Feature extraction for ML
+    ml.py                         # Random Forest training + scoring
+    metrics.py                    # Pd/Pfa/ROC utilities and aggregation
+    pipeline.py                   # Full pipeline: simulate -> train -> evaluate -> baseline EDA
+    eda.py                        # Baseline EDA plots
+    eda_enhanced.py               # Enhanced EDA (heatmaps, score distributions, ΔPd robustness)
+    run_eda_only.py               # EDA-only runner (reads existing outputs)
+  requirements.txt                # Python dependencies
+  run_pipeline.sh                 # Full pipeline runner (generate data + train + evaluate + EDA)
+  run_eda_only.sh                 # EDA-only runner (uses existing outputs; fast)
+  README.md                       # This file
 ```
 
-## Integrate with your tools
+---
 
-* [Set up project integrations](https://lobogit.unm.edu/srgangaram/rf-detection-pipeline/-/settings/integrations)
+## Quick Start
 
-## Collaborate with your team
+### 1) Create and activate a virtual environment
 
-* [Invite team members and collaborators](https://docs.gitlab.com/user/project/members/)
-* [Create a new merge request](https://docs.gitlab.com/user/project/merge_requests/creating_merge_requests/)
-* [Automatically close issues from merge requests](https://docs.gitlab.com/user/project/issues/managing_issues/#closing-issues-automatically)
-* [Enable merge request approvals](https://docs.gitlab.com/user/project/merge_requests/approvals/)
-* [Set auto-merge](https://docs.gitlab.com/user/project/merge_requests/auto_merge/)
+From the repository root:
 
-## Test and Deploy
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
+```
 
-Use the built-in continuous integration in GitLab.
+---
 
-* [Get started with GitLab CI/CD](https://docs.gitlab.com/ci/quick_start/)
-* [Analyze your code for known vulnerabilities with Static Application Security Testing (SAST)](https://docs.gitlab.com/user/application_security/sast/)
-* [Deploy to Kubernetes, Amazon EC2, or Amazon ECS using Auto Deploy](https://docs.gitlab.com/topics/autodevops/requirements/)
-* [Use pull-based deployments for improved Kubernetes management](https://docs.gitlab.com/user/clusters/agent/)
-* [Set up protected environments](https://docs.gitlab.com/ci/environments/protected_environments/)
+## Running the Full Pipeline
 
-***
+The full pipeline generates synthetic data, runs CA-CFAR and Random Forest, evaluates metrics, and produces plots.
 
-# Editing this README
+```bash
+./run_pipeline.sh configs/default.yaml
+```
 
-When you're ready to make this README your own, just edit this file and use the handy template below (or feel free to structure it however you want - this is just a starting point!). Thanks to [makeareadme.com](https://www.makeareadme.com/) for this template.
+### Outputs (typical)
 
-## Suggestions for a good README
+By default, artifacts are written to:
 
-Every project is different, so consider which of these sections apply to yours. The sections used in the template are suggestions for most open source projects. Also keep in mind that while a README can be too long and detailed, too long is better than too short. If you think your README is too long, consider utilizing another form of documentation rather than cutting out information.
+```
+outputs/
+```
 
-## Name
-Choose a self-explaining name for your project.
+Common files (exact names depend on config and implementation choices):
 
-## Description
-Let people know what your project can do specifically. Provide context and add a link to any reference visitors might be unfamiliar with. A list of Features or a Background subsection can also be added here. If there are alternatives to your project, this is a good place to list differentiating factors.
+* `dataset.(csv|parquet)`
 
-## Badges
-On some READMEs, you may see small images that convey metadata, such as whether or not all the tests are passing for the project. You can use Shields to add some to your README. Many services also have instructions for adding a badge.
+  * Synthetic dataset with labels and condition metadata
+* `test_scored.(csv|parquet)`
 
-## Visuals
-Depending on what you are making, it can be a good idea to include screenshots or even a video (you'll frequently see GIFs rather than actual videos). Tools like ttygif can help, but check out Asciinema for a more sophisticated method.
+  * Held-out test samples with `cfar_score` and `ml_score`
+* `metrics_by_condition_cfar.csv`
 
-## Installation
-Within a particular ecosystem, there may be a common way of installing things, such as using Yarn, NuGet, or Homebrew. However, consider the possibility that whoever is reading your README is a novice and would like more guidance. Listing specific steps helps remove ambiguity and gets people to using your project as quickly as possible. If it only runs in a specific context like a particular programming language version or operating system or has dependencies that have to be installed manually, also add a Requirements subsection.
+  * Per-(SNR, interference) metrics for CA-CFAR, including `pd_at_fixed_pfa`
+* `metrics_by_condition_ml.csv`
 
-## Usage
-Use examples liberally, and show the expected output if you can. It's helpful to have inline the smallest example of usage that you can demonstrate, while providing links to more sophisticated examples if they are too long to reasonably include in the README.
+  * Per-(SNR, interference) metrics for Random Forest, including `pd_at_fixed_pfa`
+* `outputs/eda/`
 
-## Support
-Tell people where they can go to for help. It can be any combination of an issue tracker, a chat room, an email address, etc.
+  * Baseline plots (Pd vs SNR slices; ROC curves)
+* `outputs/eda_enhanced/`
 
-## Roadmap
-If you have ideas for releases in the future, it is a good idea to list them in the README.
+  * Enhanced plots (heatmaps; ΔPd degradation; score distributions)
 
-## Contributing
-State if you are open to contributions and what your requirements are for accepting them.
+---
 
-For people who want to make changes to your project, it's helpful to have some documentation on how to get started. Perhaps there is a script that they should run or some environment variables that they need to set. Make these steps explicit. These instructions could also be useful to your future self.
+## Running EDA Only (Fast)
 
-You can also document commands to lint the code or run tests. These steps help to ensure high code quality and reduce the likelihood that the changes inadvertently break something. Having instructions for running tests is especially helpful if it requires external setup, such as starting a Selenium server for testing in a browser.
+If data + metrics already exist under `outputs/`, we can regenerate enhanced EDA plots without resimulating or retraining:
 
-## Authors and acknowledgment
-Show your appreciation to those who have contributed to the project.
+```bash
+./run_eda_only.sh configs/default.yaml
+```
 
-## License
-For open source projects, say how it is licensed.
+Enhanced EDA is written to:
 
-## Project status
-If you have run out of energy or time for your project, put a note at the top of the README saying that development has slowed down or stopped completely. Someone may choose to fork your project or volunteer to step in as a maintainer or owner, allowing your project to keep going. You can also make an explicit request for maintainers.
+```
+outputs/eda_enhanced/
+```
+
+### Key enhanced EDA artifacts
+
+* `class_balance_heatmap.png`
+
+  * Validates target rate stability across the full (SNR, interference) grid
+* `pd_heatmap_cfar.png`, `pd_heatmap_ml.png`
+
+  * Pd@fixedPfa surfaces across (SNR, interference)
+* `delta_pd_heatmap_cfar.png`, `delta_pd_heatmap_ml.png`
+
+  * Robustness degradation ΔPd relative to a baseline condition
+* `score_dist_cfar_score.png`, `score_dist_ml_score.png`
+
+  * Score separability for y=0 vs y=1
+
+---
+
+## Experimental Design Notes
+
+### Noise model
+
+* **AWGN** is used as the base noise model for controlled comparisons.
+
+### Condition variables
+
+* **SNR (dB)** is varied over a grid defined in the config.
+* **Interference power (dB)** is varied over a grid defined in the config.
+
+### Detectors
+
+* **CA-CFAR:** Classical CFAR detector using local noise estimation.
+* **Random Forest:** Supervised ML classifier trained on extracted features.
+
+### Primary metric
+
+* **Pd at fixed Pfa (Pfa = 1e-3)**
+
+This is the most operationally fair comparison point across detectors and aligns with standard radar detection evaluation practice.
+
+---
+
+## Configuration
+
+We control experimental knobs in:
+
+```
+configs/default.yaml
+```
+
+Typical parameters include:
+
+* dataset size / number of trials
+* train/test split
+* SNR grid
+* interference grid
+* CFAR parameters (training window, guard cells, etc.)
+* Random Forest hyperparameters
+* output directory
+
+---
+
+## Git / GitLab Notes
+
+This repository intentionally does **not** track generated artifacts.
+
+We ignore:
+
+* `outputs/` (datasets, plots, metrics tables)
+* `.venv/`
+* `__pycache__/`, `*.pyc`
+* large generated files such as `*.parquet`, `*.png`, `*.csv`
+
+If we need to preserve experiment outputs for reporting, we archive them separately (e.g., compressed artifact bundle) rather than committing them.
+
+---
+
+## Troubleshooting
+
+### Parquet write error
+
+If pandas complains about missing parquet support, install a parquet engine:
+
+```bash
+python -m pip install pyarrow
+```
+
+CSV outputs also work if parquet is unavailable.
+
+### Slow runs
+
+Runtime depends on dataset size, the SNR/interference grid resolution, and whether multiprocessing is enabled. If we need faster iterations, we reduce trial counts and/or grid size in `configs/default.yaml` while keeping the same experimental structure.
+
+---
+
+## Where this file goes
+
+This file is named **`README.md`** and lives at the **repository root** (same level as `src/`, `configs/`, and `requirements.txt`).
+
+---
+
+## How we commit and push this README to GitLab
+
+From the repo root:
+
+```bash
+git status
+
+git add README.md
+
+git commit -m "Add project README"
+
+git push
+```
+
+If we are working on a non-default branch (e.g., `cleanroot`), `git push` will push to that branch. If GitLab uses merge requests for `main`, we open an MR from our branch into the default branch.
+
