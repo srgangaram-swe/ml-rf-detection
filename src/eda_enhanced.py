@@ -169,7 +169,7 @@ def plot_delta_pd_heatmaps(
 
 def summarize_pfa_stability(metrics_df: pd.DataFrame, out_dir: Path, name: str) -> None:
     """
-    If you have a per-condition Pfa column (e.g. 'pfa'), summarize stability.
+    If we have a per-condition Pfa column (e.g. 'pfa'), summarize stability.
     """
     _ensure_dir(out_dir)
     if "pfa" not in metrics_df.columns:

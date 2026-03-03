@@ -40,5 +40,11 @@ ml:
 eda:
   max_rows_for_pairplots: 8000         # avoid huge plot generation
 
+runtime:
+  sim_n_jobs: 1                        # trial simulation workers (-1 uses all visible cores)
+  sim_mp_chunksize: 100                # worker batch size for simulation pool
+  n_jobs: -1                           # feature-generation workers (-1 uses all visible cores)
+  mp_chunksize: 50                     # worker batch size for feature pool
+
 outputs:
   root: "outputs"

@@ -58,10 +58,30 @@ def _safe_write_parquet_or_csv(df: pd.DataFrame, parquet_path: Path, csv_path: P
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", required=True)
+    ap.add_argument("--n-jobs", type=int, default=None, help="Override runtime.n_jobs for feature generation")
+    ap.add_argument("--mp-chunksize", type=int, default=None, help="Override runtime.mp_chunksize")
+    ap.add_argument("--sim-n-jobs", type=int, default=None, help="Override runtime.sim_n_jobs for trial simulation")
+    ap.add_argument("--sim-mp-chunksize", type=int, default=None, help="Override runtime.sim_mp_chunksize")
+    ap.add_argument("--rf-n-jobs", type=int, default=None, help="Override ml.random_forest.n_jobs")
     args = ap.parse_args()
 
     cfg = Config.load(args.config)
     seed = int(cfg.get("seed", 0))
+    runtime_cfg = dict(cfg.get("runtime", {}) or {})
+
+    if args.n_jobs is not None:
+        runtime_cfg["n_jobs"] = int(args.n_jobs)
+    if args.mp_chunksize is not None:
+        runtime_cfg["mp_chunksize"] = int(args.mp_chunksize)
+    if args.sim_n_jobs is not None:
+        runtime_cfg["sim_n_jobs"] = int(args.sim_n_jobs)
+    if args.sim_mp_chunksize is not None:
+        runtime_cfg["sim_mp_chunksize"] = int(args.sim_mp_chunksize)
+
+    sim_n_jobs = int(runtime_cfg.get("sim_n_jobs", 1))
+    sim_chunksize = int(runtime_cfg.get("sim_mp_chunksize", 100))
+    feat_n_jobs = int(runtime_cfg.get("n_jobs", -1))
+    feat_chunksize = int(runtime_cfg.get("mp_chunksize", 50))
 
     out_root = Path(cfg.get("outputs.root", "outputs"))
     out_root.mkdir(parents=True, exist_ok=True)
@@ -86,10 +106,12 @@ def main():
         interference_type=str(sim["interference"]["type"]),
         burst_prob=float(sim["interference"]["burst_prob"]),
         tone_cycles=float(sim["interference"]["tone_cycles"]),
+        n_jobs=sim_n_jobs,
+        chunksize=sim_chunksize,
     )
     print(f"[stage] Simulated {len(trials):,} trials")
 
-    # Rough row estimate so you aren't flying blind
+    # Rough row estimate so we aren't flying blind
     n_cells = int(sim["n_cells"])
     n_train = int(cfg.get("cfar.n_train"))
     n_guard = int(cfg.get("cfar.n_guard"))
@@ -101,17 +123,13 @@ def main():
     # Stage: Build dataset (MP)
     # -------------------------
     print("[stage] Building dataset (features)...")
-    runtime = cfg.get("runtime", {}) or {}
-    n_jobs = int(runtime.get("n_jobs", -1))
-    chunksize = int(runtime.get("mp_chunksize", 50))
-
     cfar_cfg = cfg.get("cfar")
     df = build_dataset_mp(
         trials,
         n_train=int(cfar_cfg["n_train"]),
         n_guard=int(cfar_cfg["n_guard"]),
-        n_jobs=n_jobs,
-        chunksize=chunksize,
+        n_jobs=feat_n_jobs,
+        chunksize=feat_chunksize,
     )
     print(f"[stage] Dataset built: {len(df):,} rows")
 
@@ -177,7 +195,13 @@ def main():
     X_train = train_df[feature_cols].to_numpy()
     y_train = train_df["y"].to_numpy()
 
-    model = make_model(cfg.get("ml"))
+    ml_cfg = dict(cfg.get("ml"))
+    if args.rf_n_jobs is not None:
+        rf_cfg = dict(ml_cfg.get("random_forest", {}))
+        rf_cfg["n_jobs"] = int(args.rf_n_jobs)
+        ml_cfg["random_forest"] = rf_cfg
+
+    model = make_model(ml_cfg)
     model = fit_model(model, X_train, y_train)
 
     print("[stage] Scoring splits...")

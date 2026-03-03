@@ -42,6 +42,8 @@ rf-detection-pipeline/
   requirements.txt                # Python dependencies
   run_pipeline.sh                 # Full pipeline runner (generate data + train + evaluate + EDA)
   run_eda_only.sh                 # EDA-only runner (uses existing outputs; fast)
+  slurm/
+    run_pipeline_easley.sbatch    # Slurm job script for UNM CARC Easley
   README.md                       # This file
 ```
 
@@ -68,6 +70,41 @@ The full pipeline generates synthetic data, runs CA-CFAR and Random Forest, eval
 
 ```bash
 ./run_pipeline.sh configs/default.yaml
+```
+
+## Running on UNM CARC Easley (Slurm)
+
+The repo includes a Slurm batch script at:
+
+```bash
+slurm/run_pipeline_easley.sbatch
+```
+
+Submit from the repo root:
+
+```bash
+sbatch slurm/run_pipeline_easley.sbatch configs/default.yaml
+```
+
+The script is set up to run the **entire pipeline** (`src.pipeline`) and parallelize both:
+
+* simulation / trial generation (`--sim-n-jobs`)
+* feature extraction (`--n-jobs`)
+
+By default, both are set from `SLURM_CPUS_PER_TASK`, so increasing `#SBATCH --cpus-per-task` increases parallelism.
+
+### Easley-specific knobs to set before running
+
+Edit `slurm/run_pipeline_easley.sbatch` for our CARC allocation:
+
+* set `#SBATCH --account=<carc_account>`
+* set `#SBATCH --partition=...` to the partition we use on Easley
+* tune `--time`, `--mem`, and `--cpus-per-task` for our experiment size
+
+Optional environment overrides at submit time:
+
+```bash
+sbatch --export=ALL,SIM_JOBS=32,FEATURE_JOBS=32,RF_JOBS=32 slurm/run_pipeline_easley.sbatch configs/default.yaml
 ```
 
 ### Outputs (typical)
@@ -172,6 +209,9 @@ Typical parameters include:
 * interference grid
 * CFAR parameters (training window, guard cells, etc.)
 * Random Forest hyperparameters
+* runtime multiprocessing knobs:
+  * `runtime.sim_n_jobs`, `runtime.sim_mp_chunksize`
+  * `runtime.n_jobs`, `runtime.mp_chunksize`
 * output directory
 
 ---
@@ -230,4 +270,3 @@ git push
 ```
 
 If we are working on a non-default branch (e.g., `cleanroot`), `git push` will push to that branch. If GitLab uses merge requests for `main`, we open an MR from our branch into the default branch.
-

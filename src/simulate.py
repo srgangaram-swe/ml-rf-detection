@@ -1,5 +1,9 @@
 from __future__ import annotations
+import os
+import time
+import multiprocessing as mp
 import numpy as np
+from tqdm import tqdm
 
 
 def db_to_power(db: float) -> float:
@@ -85,6 +89,36 @@ def generate_trial(
     return x, y, meta
 
 
+def _generate_trial_from_seed(args):
+    (
+        seed_i,
+        n_cells,
+        p_target,
+        noise_sigma,
+        snr_db,
+        interference_db,
+        target_peak_amp,
+        target_width_sigma_cells,
+        interference_type,
+        burst_prob,
+        tone_cycles,
+    ) = args
+    rng = np.random.default_rng(seed_i)
+    return generate_trial(
+        rng=rng,
+        n_cells=n_cells,
+        p_target=p_target,
+        noise_sigma=noise_sigma,
+        snr_db=snr_db,
+        interference_db=interference_db,
+        target_peak_amp=target_peak_amp,
+        target_width_sigma_cells=target_width_sigma_cells,
+        interference_type=interference_type,
+        burst_prob=burst_prob,
+        tone_cycles=tone_cycles,
+    )
+
+
 def simulate_conditions(
     seed: int,
     n_trials_per_condition: int,
@@ -98,26 +132,57 @@ def simulate_conditions(
     interference_type: str,
     burst_prob: float,
     tone_cycles: float,
+    n_jobs: int = 1,
+    chunksize: int = 100,
 ):
-    rng = np.random.default_rng(seed)
-    trials = []
+    t0 = time.time()
 
+    if n_jobs == -1:
+        n_jobs = os.cpu_count() or 1
+    n_jobs = max(1, int(n_jobs))
+
+    trial_specs = []
     for snr_db in snr_db_values:
         for interf_db in interference_db_values:
             for _ in range(n_trials_per_condition):
-                x, y, meta = generate_trial(
-                    rng=rng,
-                    n_cells=n_cells,
-                    p_target=p_target,
-                    noise_sigma=noise_sigma,
-                    snr_db=snr_db,
-                    interference_db=interf_db,
-                    target_peak_amp=target_peak_amp,
-                    target_width_sigma_cells=target_width_sigma_cells,
-                    interference_type=interference_type,
-                    burst_prob=burst_prob,
-                    tone_cycles=tone_cycles,
-                )
-                trials.append((x, y, meta))
+                trial_specs.append((float(snr_db), float(interf_db)))
 
+    n_trials = len(trial_specs)
+    seed_rng = np.random.default_rng(seed)
+    trial_seeds = seed_rng.integers(low=0, high=np.iinfo(np.uint64).max, size=n_trials, dtype=np.uint64)
+
+    work = []
+    for i, (snr_db, interf_db) in enumerate(trial_specs):
+        work.append((
+            int(trial_seeds[i]),
+            n_cells,
+            p_target,
+            noise_sigma,
+            snr_db,
+            interf_db,
+            target_peak_amp,
+            target_width_sigma_cells,
+            interference_type,
+            burst_prob,
+            tone_cycles,
+        ))
+
+    trials = []
+    if n_jobs == 1:
+        print(f"[simulate] Starting sequential simulation for {n_trials:,} trials")
+        for args in tqdm(work, total=n_trials, desc="Simulating trials"):
+            trials.append(_generate_trial_from_seed(args))
+    else:
+        print(f"[simulate] Multiprocessing enabled: n_jobs={n_jobs}, chunksize={chunksize}")
+        ctx = mp.get_context("spawn")
+        with ctx.Pool(processes=n_jobs) as pool:
+            for trial in tqdm(
+                pool.imap(_generate_trial_from_seed, work, chunksize=chunksize),
+                total=n_trials,
+                desc="Simulating trials (mp)",
+            ):
+                trials.append(trial)
+
+    dt = time.time() - t0
+    print(f"[simulate] Finished {n_trials:,} trials in {dt:.1f}s")
     return trials
