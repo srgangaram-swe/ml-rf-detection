@@ -1,0 +1,258 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{hyperref}
+
+\title{Methods: Synthetic RF Detection Pipeline}
+\author{}
+\date{}
+
+\begin{document}
+\maketitle
+
+\section{Methods}
+
+\subsection{Study Design and Objective}
+This study implements a controlled synthetic radio-frequency (RF) benchmark to compare a classical statistical detector (CA-CFAR-style statistic) with a supervised machine-learning detector (Random Forest). The objective is to quantify how detection performance degrades as signal-to-noise ratio (SNR) decreases and interference power increases. The full workflow is configured by YAML and executed through a single Python pipeline.
+
+\subsection{Software Stack and Code Structure}
+The implementation is in Python and uses:
+\texttt{numpy}, \texttt{scipy}, \texttt{pandas}, \texttt{matplotlib}, \texttt{scikit-learn}, \texttt{pyyaml}, \texttt{tqdm}, and \texttt{pyarrow}.
+
+Primary modules:
+\begin{itemize}
+  \item \texttt{src/simulate.py}: synthetic trial generation (AWGN + target + interference).
+  \item \texttt{src/features.py}: per-cell feature extraction with multiprocessing.
+  \item \texttt{src/cfar.py}: CA-CFAR score utilities and fixed-\(P_{fa}\) thresholding.
+  \item \texttt{src/ml.py}: Random Forest construction, fitting, and scoring.
+  \item \texttt{src/metrics.py}: \(P_d\), \(P_{fa}\), ROC, AUC, and condition-wise aggregation.
+  \item \texttt{src/pipeline.py}: end-to-end orchestration.
+  \item \texttt{src/eda.py}, \texttt{src/eda\_enhanced.py}: data-quality and robustness visualizations.
+\end{itemize}
+
+\subsection{Default Experimental Configuration}
+Default settings from \texttt{configs/default.yaml} are shown in Table~\ref{tab:defaultcfg}.
+
+\begin{table}[h]
+\centering
+\begin{tabular}{>{\raggedright\arraybackslash}p{0.45\linewidth}p{0.45\linewidth}}
+\toprule
+\textbf{Parameter} & \textbf{Default Value} \\
+\midrule
+Global random seed & \(123\) \\
+Trials per condition & \(2000\) \\
+Cells per trial (\texttt{n\_cells}) & \(256\) \\
+Target presence probability (\texttt{p\_target}) & \(0.5\) \\
+Noise standard deviation (\(\sigma\)) & \(1.0\) \\
+SNR sweep (dB) & \([-20,-16,-12,-8,-4,0,4,8,12]\) \\
+Interference sweep (dB) & \([-30,-20,-10,0,10]\) \\
+Target Gaussian width (\(\sigma_t\), cells) & \(1.2\) \\
+Interference mode & \texttt{tone} (\texttt{burst} optional) \\
+Tone cycles across window & \(13\) \\
+Burst probability (\texttt{burst} mode) & \(0.08\) \\
+CFAR training cells per side (\texttt{n\_train}) & \(24\) \\
+CFAR guard cells per side (\texttt{n\_guard}) & \(4\) \\
+Target false alarm rate (\(P_{fa}\)) & \(10^{-3}\) \\
+Train/Val/Test split & \(0.70/0.15/0.15\) \\
+RF trees (\texttt{n\_estimators}) & \(300\) \\
+RF min samples leaf & \(2\) \\
+RF class weighting & \texttt{balanced} \\
+Runtime simulation workers & \(1\) (\(-1\) means all visible cores) \\
+Runtime feature workers & \(-1\) \\
+\bottomrule
+\end{tabular}
+\caption{Default pipeline configuration.}
+\label{tab:defaultcfg}
+\end{table}
+
+The full condition grid contains \(9 \times 5 = 45\) SNR--interference combinations. With \(2000\) trials per combination, the total number of simulated trials is \(90{,}000\).
+
+\subsection{Synthetic Signal Model}
+For each trial, the complex-valued received sample at range-cell index \(k\) is:
+\begin{equation}
+  x_k = n_k + t_k + i_k,
+\end{equation}
+where \(n_k\) is AWGN, \(t_k\) is optional target return, and \(i_k\) is interference.
+
+\subsubsection{AWGN}
+Noise is generated as:
+\begin{equation}
+  n_k = \frac{\sigma}{\sqrt{2}}(a_k + j b_k), \quad a_k,b_k \sim \mathcal{N}(0,1),
+\end{equation}
+yielding expected complex noise power \(\mathbb{E}[|n_k|^2] = \sigma^2\).
+
+\subsubsection{Target Injection}
+Target presence is sampled from \(\mathrm{Bernoulli}(p_{target})\) per trial. If present:
+\begin{enumerate}
+  \item A target center \(c\) is sampled away from edges to preserve valid CFAR windows.
+  \item A Gaussian envelope is formed:
+  \begin{equation}
+    s_k = \exp\left(-\frac{1}{2}\left(\frac{k-c}{\sigma_t}\right)^2\right).
+  \end{equation}
+  \item A random phase \(\phi \sim \mathcal{U}(0,2\pi)\) is applied:
+  \begin{equation}
+    t_k = A s_k e^{j\phi}.
+  \end{equation}
+  \item Target amplitude is power-normalized to a desired SNR relative to \(\sigma^2\):
+  \begin{equation}
+    P_{target,\text{desired}} = \sigma^2 \cdot 10^{\text{SNR}_{dB}/10},
+  \end{equation}
+  \begin{equation}
+    t \leftarrow t \cdot \sqrt{\frac{P_{target,\text{desired}}}{\mathrm{mean}(|t|^2)+\varepsilon}},
+  \end{equation}
+  with \(\varepsilon = 10^{-12}\).
+\end{enumerate}
+
+Cell labels are assigned as \(y_k = 1\) where \(s_k > 0.25\), and \(y_k = 0\) otherwise.
+
+\subsubsection{Interference Injection}
+Interference power is defined relative to the same noise baseline:
+\begin{equation}
+  P_{int} = \sigma^2 \cdot 10^{I_{dB}/10}.
+\end{equation}
+Two modes are implemented:
+\begin{itemize}
+  \item \texttt{tone}: a deterministic complex sinusoid across range bins,
+  \begin{equation}
+    i_k = \sqrt{P_{int}}\exp\left(j 2\pi \cdot \texttt{tone\_cycles} \cdot \frac{k}{n_{cells}}\right).
+  \end{equation}
+  \item \texttt{burst}: sparse bursty complex process with activation probability \texttt{burst\_prob}; active burst samples are normalized to match \(P_{int}\).
+\end{itemize}
+
+\subsection{Parallel Simulation and Reproducibility}
+Simulation supports multiprocessing with configurable \texttt{n\_jobs} and \texttt{chunksize}. To keep results reproducible across worker counts, the pipeline first generates one deterministic seed per trial from the global seed, and each worker constructs a local RNG from its assigned trial seed.
+
+\subsection{Feature Extraction}
+Per trial, power is computed as \(p_k = |x_k|^2\). For each valid cell under test (CUT) index \(i\), the algorithm forms a two-sided CA-CFAR neighborhood:
+\begin{itemize}
+  \item \(\texttt{n\_train}\) training cells on each side,
+  \item \(\texttt{n\_guard}\) guard cells on each side.
+\end{itemize}
+The CUT is valid only if full left/right windows exist:
+\begin{equation}
+  i - n_{guard} - n_{train} \ge 0,\quad
+  i + n_{guard} + 1 + n_{train} \le n.
+\end{equation}
+
+The engineered feature vector for each valid CUT includes:
+\begin{itemize}
+  \item \texttt{cut\_power} \(= p_i\),
+  \item \texttt{log\_cut\_power} \(= \log(p_i + 10^{-12})\),
+  \item \texttt{train\_mean}, \texttt{train\_median}, \texttt{train\_std},
+  \item \texttt{ratio\_cut\_train\_mean} \(= p_i / (\mu_{train} + 10^{-12})\),
+  \item \texttt{ratio\_cut\_train\_median} \(= p_i / (\mathrm{median}_{train} + 10^{-12})\),
+  \item \texttt{guard\_mean},
+  \item \texttt{snr\_db}, \texttt{interference\_db},
+  \item per-cell label \texttt{y}.
+\end{itemize}
+
+With defaults (\(n=256\), \(n_{train}=24\), \(n_{guard}=4\)), valid CUTs per trial are:
+\begin{equation}
+  n_{valid} = 256 - 2(24+4+1) = 198.
+\end{equation}
+Expected dataset size under defaults is approximately:
+\begin{equation}
+  90{,}000 \times 198 = 17{,}820{,}000 \text{ rows}.
+\end{equation}
+
+\subsection{Train/Validation/Test Split}
+After feature assembly, rows are shuffled by a seeded permutation and split into train/validation/test with fractions \(0.70/0.15/0.15\). The current implementation performs a row-wise split rather than a grouped-by-trial split.
+
+\subsection{Detection Models}
+\subsubsection{CA-CFAR-style Baseline Score}
+The baseline statistic is the ratio:
+\begin{equation}
+  S_{\text{CFAR}} = \frac{p_i}{\mu_{train} + 10^{-12}},
+\end{equation}
+implemented as \texttt{ratio\_cut\_train\_mean}.
+
+\subsubsection{Random Forest Detector}
+The machine-learning detector is \texttt{RandomForestClassifier} with defaults:
+\begin{itemize}
+  \item \texttt{n\_estimators}=300,
+  \item \texttt{max\_depth=None},
+  \item \texttt{min\_samples\_leaf}=2,
+  \item \texttt{class\_weight=balanced},
+  \item \texttt{random\_state}=0.
+\end{itemize}
+The model outputs \(\hat{p}(y=1)\), used as \texttt{ml\_score}.
+
+\subsection{Threshold Calibration at Fixed False-Alarm Rate}
+Both detectors are calibrated to the same target false-alarm rate \(P_{fa}^{\star}=10^{-3}\) using training-set noise-only samples (\(y=0\)). The threshold is selected by empirical quantile:
+\begin{equation}
+  \tau = Q_{1-P_{fa}^{\star}}\!\left(S_{noise}\right),
+\end{equation}
+where \(Q\) is the sample quantile function.
+
+\subsection{Evaluation Metrics}
+For threshold \(\tau\), predicted labels are:
+\begin{equation}
+  \hat{y} = \mathbb{I}[S \ge \tau].
+\end{equation}
+Reported metrics include:
+\begin{equation}
+  P_d = \Pr(\hat{y}=1 \mid y=1), \quad
+  P_{fa} = \Pr(\hat{y}=1 \mid y=0).
+\end{equation}
+Receiver operating characteristic (ROC) and area under ROC (AUC) are computed using \texttt{sklearn.metrics.roc\_curve} and \texttt{auc}.
+
+Two reporting modes are produced:
+\begin{enumerate}
+  \item \textbf{Global test-set headline metrics}: apply train-calibrated \(\tau_{\text{CFAR}}\) and \(\tau_{\text{ML}}\) on the held-out test set.
+  \item \textbf{Condition-wise metrics}: for each \((\texttt{snr\_db}, \texttt{interference\_db})\) group, recalibrate a fixed-\(P_{fa}\) threshold within that group and compute \(P_d\), \(P_{fa}\), and AUC.
+\end{enumerate}
+
+\subsection{EDA and Robustness Visualization}
+Baseline EDA (\texttt{src/eda.py}) includes class-balance and feature histograms plus class-conditional score distribution overlays. Enhanced EDA (\texttt{src/eda\_enhanced.py}) includes:
+\begin{itemize}
+  \item class-balance heatmap over \((\text{interference}, \text{SNR})\),
+  \item score-distribution overlays for \texttt{cfar\_score} and \texttt{ml\_score},
+  \item \(P_d\) heatmaps at fixed \(P_{fa}\),
+  \item degradation heatmaps:
+  \begin{equation}
+    \Delta P_d = P_{d,\text{baseline}} - P_{d,\text{condition}},
+  \end{equation}
+  where baseline defaults to highest SNR and lowest interference available in-grid.
+\end{itemize}
+
+\subsection{Execution Interfaces and Runtime Flags}
+\textbf{Local full run:}
+\begin{verbatim}
+./run_pipeline.sh configs/default.yaml
+\end{verbatim}
+
+\textbf{Pipeline CLI flags (\texttt{src/pipeline.py}):}
+\begin{itemize}
+  \item \texttt{--config} (required),
+  \item \texttt{--sim-n-jobs}, \texttt{--sim-mp-chunksize},
+  \item \texttt{--n-jobs}, \texttt{--mp-chunksize},
+  \item \texttt{--rf-n-jobs}.
+\end{itemize}
+
+\textbf{HPC Slurm run (UNM CARC Easley):}
+\begin{verbatim}
+sbatch slurm/run_pipeline_easley.sbatch configs/default.yaml
+\end{verbatim}
+The Slurm wrapper maps \texttt{SLURM\_CPUS\_PER\_TASK} to simulation and feature workers by default and allows submit-time overrides through exported variables (\texttt{SIM\_JOBS}, \texttt{FEATURE\_JOBS}, \texttt{RF\_JOBS}, chunk sizes). It also sets BLAS/OpenMP thread environment variables to reduce oversubscription during multiprocessing.
+
+\subsection{Saved Artifacts}
+Outputs are written under \texttt{outputs/} (or configured root) and include:
+\texttt{dataset.(parquet|csv)},
+\texttt{test\_scored.(parquet|csv)},
+\texttt{metrics\_by\_condition\_cfar.csv},
+\texttt{metrics\_by\_condition\_ml.csv},
+ROC images, condition-sliced \(P_d\) plots, EDA artifacts, and \texttt{summary.txt}.
+
+\subsection{Reproducibility Controls}
+Reproducibility is controlled by:
+\begin{itemize}
+  \item global YAML seed,
+  \item deterministic per-trial seed expansion for parallel simulation,
+  \item fixed Random Forest seed (\texttt{random\_state=0}),
+  \item deterministic quantile-based threshold calibration,
+  \item persisted config and output artifacts.
+\end{itemize}
+
+\end{document}
