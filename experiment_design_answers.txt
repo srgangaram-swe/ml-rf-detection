@@ -1,0 +1,95 @@
+Experiment Design Q&A for RF Detection Pipeline
+
+1) Will the experiment have a control? What is it?
+Yes. The primary control is the classical CA-CFAR detector, used as the baseline against the Random Forest detector under the same simulated conditions and fixed-Pfa operating point. A secondary environmental reference condition is the least-stressed scenario in the sweep (highest SNR and lowest interference), which acts as a baseline for degradation analyses (e.g., Delta Pd heatmaps).
+
+2) What are the independent (predictor) variable(s) and dependent (response) variable?
+Independent variables (manipulated factors):
+- SNR (dB): swept over a predefined grid.
+- Interference power (dB): swept over a predefined grid.
+- Detector type: CA-CFAR baseline vs Random Forest.
+- (Optional experiment factor) Interference type: tone vs burst.
+
+Dependent variables (responses):
+- Primary response: Pd at fixed Pfa (Pfa target = 1e-3).
+- Secondary responses: AUC, measured Pfa check at selected threshold, and ROC curve shape.
+
+3) Are there any extraneous variables?
+Yes. Examples include:
+- CFAR window settings (n_train, n_guard).
+- Target model parameters (width_sigma_cells, peak_amp scaling behavior).
+- Noise sigma and target-presence probability p_target.
+- Random Forest hyperparameters (n_estimators, min_samples_leaf, class_weight).
+- Train/validation/test split strategy.
+- Number of trials per condition and condition-grid density.
+These are extraneous to the core hypotheses but can influence measured performance.
+
+4) Are there any noise variables? If yes, how will you control them?
+Yes.
+Noise variables:
+- Monte Carlo randomness in signal/noise generation.
+- Finite-sample variability per condition (sampling error).
+- Runtime-level nondeterminism from multiprocessing order.
+
+Controls:
+- Fixed global seed in config.
+- Deterministic per-trial seed assignment (already implemented in simulation multiprocessing).
+- Fixed model random_state for Random Forest.
+- Large trial count per condition and optional repeat runs for confidence intervals.
+- Keep evaluation protocol constant (same fixed-Pfa calibration rule and same test split procedure).
+
+5) Do you expect any spurious effect that could appear in your design? If yes, how will you mitigate them?
+Yes, key risks and mitigations:
+- Data leakage risk: current split is row-wise, so cells from the same trial can appear in both train and test, inflating performance.
+  Mitigation: add trial_id and switch to grouped split by trial.
+- Shortcut-learning risk: model uses snr_db and interference_db as input features, which may let it exploit condition labels rather than only signal statistics.
+  Mitigation: run an ablation without these two features and report both results.
+- Optimistic condition-wise thresholding: recalibrating threshold per condition can overstate deployable performance.
+  Mitigation: report both global-threshold results (trained once) and per-condition-threshold results.
+- Class-structure artifacts from labeling rule (shape > 0.25) could bias ease of detection.
+  Mitigation: sensitivity analysis over labeling threshold and target-width settings.
+
+6) Follow the design pipeline from lecture 13: example data table, example analysis, and possible outcomes.
+
+Design pipeline (applied):
+
+| Step | Stage | What happens in this experiment | Output artifact |
+|---|---|---|---|
+| A | Question/Hypothesis | Compare robustness of CA-CFAR vs Random Forest as SNR decreases and interference increases. | Testable hypotheses on detector robustness |
+| B | Operationalization | Sweep SNR and interference on full grid; compare detectors at fixed Pfa = 1e-3. | Condition grid + metric definitions |
+| C | Data generation | Simulate complex AWGN trials with optional target + controlled interference; extract per-CUT features. | `dataset.(parquet|csv)` |
+| D | Modeling | Train Random Forest on train split; calibrate CA-CFAR and RF thresholds on train noise-only quantiles. | Trained RF + thresholds (`thr_cfar`, `thr_ml`) |
+| E | Evaluation | Compute Pd/Pfa/AUC on test set globally and by condition. | `test_scored.*`, `metrics_by_condition_*.csv` |
+| F | Interpretation | Compare degradation slopes and crossover behavior between detectors. | Summary conclusions and figures |
+
+Example data table (illustrative values):
+
+| condition_id | snr_db | interference_db | detector | thr_source | pd_at_fixed_pfa | pfa_check | auc |
+|---|---:|---:|---|---|---:|---:|---:|
+| 1 | 8 | -30 | cfar | global_train | 0.98 | 0.0011 | 0.995 |
+| 1 | 8 | -30 | ml | global_train | 0.99 | 0.0010 | 0.998 |
+| 2 | 0 | -10 | cfar | global_train | 0.72 | 0.0012 | 0.930 |
+| 2 | 0 | -10 | ml | global_train | 0.84 | 0.0011 | 0.965 |
+| 3 | -8 | 0 | cfar | global_train | 0.29 | 0.0013 | 0.760 |
+| 3 | -8 | 0 | ml | global_train | 0.55 | 0.0011 | 0.870 |
+| 4 | -16 | 10 | cfar | global_train | 0.07 | 0.0014 | 0.620 |
+| 4 | -16 | 10 | ml | global_train | 0.20 | 0.0012 | 0.710 |
+
+Example analysis plan:
+
+| Analysis step | Method | Why it is included |
+|---|---|---|
+| 1 | Compute `delta_pd = pd_ml - pd_cfar` at each (SNR, interference) condition | Direct effect-size comparison by condition |
+| 2 | Plot Pd heatmaps for each detector and a delta-Pd heatmap | Visualize robustness regions and crossover points |
+| 3 | Fit a two-factor model (or mixed model over repeated seeds): detector, SNR, interference, plus interactions | Quantify main and interaction effects statistically |
+| 4 | Test detector x SNR and detector x interference interactions | Verify whether degradation rates differ by detector |
+| 5 | Report confidence intervals and effect sizes (not only p-values) | Ensure practical significance, not only significance testing |
+
+Possible outcomes:
+
+| Outcome | Pattern observed | Interpretation |
+|---|---|---|
+| 1 (expected) | RF > CA-CFAR at low SNR/high interference; large positive delta-Pd in stressed regions | RF is more robust under adverse conditions |
+| 2 | RF advantage in moderate stress only; parity at extreme stress | Both methods saturate under very harsh conditions |
+| 3 | CA-CFAR competitive at high SNR/low interference; RF increasingly better as stress rises | Classical method is adequate in easy regimes, RF helps in hard regimes |
+| 4 (diagnostic) | Advantage shrinks/disappears after leakage-safe split and feature ablation | Prior gains were partly due to leakage or shortcut features |
