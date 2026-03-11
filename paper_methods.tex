@@ -17,9 +17,30 @@
 \subsection{Study Design and Objective}
 This study implements a controlled synthetic radio-frequency (RF) benchmark to compare a classical statistical detector (CA-CFAR-style statistic) with a supervised machine-learning detector (Random Forest). The objective is to quantify how detection performance degrades as signal-to-noise ratio (SNR) decreases and interference power increases. The full workflow is configured by YAML and executed through a single Python pipeline.
 
+\subsection{Hypotheses}
+The study tests the following hypotheses.
+\begin{itemize}
+  \item \textbf{H1:} At fixed \(P_{fa}=10^{-3}\), Random Forest achieves higher \(P_d\) than CA-CFAR in low-to-moderate SNR regimes.
+  \item \textbf{H2:} For fixed SNR, \(P_d\) degrades more rapidly with increasing interference power for CA-CFAR than for Random Forest.
+  \item \textbf{H3:} Random Forest achieves larger AUC than CA-CFAR over the full ROC operating range.
+\end{itemize}
+These hypotheses are tested by sweeping SNR and interference power over a full factorial grid and evaluating both detectors under the same simulated data, the same fixed-\(P_{fa}\) calibration procedure, and the same train/test protocol.
+
+\subsection{Independent and Dependent Variables}
+The independent factors are:
+\begin{itemize}
+  \item detector type (CA-CFAR baseline versus Random Forest),
+  \item SNR in dB,
+  \item interference power in dB,
+  \item interference mode (\texttt{tone} by default, \texttt{burst} optional in the configuration).
+\end{itemize}
+The primary dependent response is \(P_d\) at fixed \(P_{fa}=10^{-3}\). Secondary responses are measured \(P_{fa}\), AUC, ROC shape, and \(\Delta P_d\) between detectors across conditions.
+
 \subsection{Software Stack and Code Structure}
-The implementation is in Python and uses:
-\texttt{numpy}, \texttt{scipy}, \texttt{pandas}, \texttt{matplotlib}, \texttt{scikit-learn}, \texttt{pyyaml}, \texttt{tqdm}, and \texttt{pyarrow}.
+The implementation is in Python. The scientific-computing stack uses
+\texttt{numpy}~\cite{numpy}, \texttt{scipy}, \texttt{pandas}~\cite{pandas},
+\texttt{matplotlib}~\cite{matplotlib}, \texttt{scikit-learn}~\cite{sklearn},
+\texttt{pyyaml}, \texttt{tqdm}, and \texttt{pyarrow}.
 
 Primary modules:
 \begin{itemize}
@@ -68,6 +89,9 @@ Runtime feature workers & \(-1\) \\
 \end{table}
 
 The full condition grid contains \(9 \times 5 = 45\) SNR--interference combinations. With \(2000\) trials per combination, the total number of simulated trials is \(90{,}000\).
+
+\subsection{Number of Experiments and Rationale}
+The experiment uses a full factorial design over 45 environmental conditions, defined by 9 SNR values and 5 interference values. For each condition, 2000 Monte Carlo trials are simulated, for a total of 90{,}000 trials. This number was chosen for two reasons. First, it provides enough repeated realizations per condition to stabilize empirical estimates of \(P_d\), \(P_{fa}\), and AUC under random noise, random target placement, and random target phase. Second, because threshold calibration uses the \(0.999\) empirical quantile of noise-only scores, a large number of samples is required to estimate that upper-tail threshold with acceptable variance. Under the default configuration, each trial contributes 198 valid cells under test, so the dataset contains approximately 17.82 million labeled rows, which is large enough to support stable condition-wise comparisons while remaining computationally tractable on the target hardware.
 
 \subsection{Synthetic Signal Model}
 For each trial, the complex-valued received sample at range-cell index \(k\) is:
@@ -158,7 +182,7 @@ Expected dataset size under defaults is approximately:
 \end{equation}
 
 \subsection{Train/Validation/Test Split}
-After feature assembly, rows are shuffled by a seeded permutation and split into train/validation/test with fractions \(0.70/0.15/0.15\). The current implementation performs a row-wise split rather than a grouped-by-trial split.
+After feature assembly, rows are shuffled by a seeded permutation and split into train, validation, and test sets with fractions \(0.70/0.15/0.15\). The current implementation performs a row-wise split rather than a grouped-by-trial split.
 
 \subsection{Detection Models}
 \subsubsection{CA-CFAR-style Baseline Score}
@@ -196,13 +220,16 @@ Reported metrics include:
   P_d = \Pr(\hat{y}=1 \mid y=1), \quad
   P_{fa} = \Pr(\hat{y}=1 \mid y=0).
 \end{equation}
-Receiver operating characteristic (ROC) and area under ROC (AUC) are computed using \texttt{sklearn.metrics.roc\_curve} and \texttt{auc}.
+Receiver operating characteristic (ROC) and area under ROC (AUC) are computed using scikit-learn's \texttt{roc\_curve} and \texttt{auc} utilities.
 
 Two reporting modes are produced:
 \begin{enumerate}
   \item \textbf{Global test-set headline metrics}: apply train-calibrated \(\tau_{\text{CFAR}}\) and \(\tau_{\text{ML}}\) on the held-out test set.
   \item \textbf{Condition-wise metrics}: for each \((\texttt{snr\_db}, \texttt{interference\_db})\) group, recalibrate a fixed-\(P_{fa}\) threshold within that group and compute \(P_d\), \(P_{fa}\), and AUC.
 \end{enumerate}
+
+\subsection{Data Analysis}
+The primary analysis compares \(P_d\) at fixed \(P_{fa}\) between CA-CFAR and Random Forest over the full SNR--interference grid. The main descriptive outputs are per-condition tables, ROC curves, \(P_d\) heatmaps, and \(\Delta P_d\) heatmaps. A compact inferential analysis can be formed by modeling detector, SNR, interference, and their interactions, then checking whether detector-by-SNR and detector-by-interference interaction terms support hypotheses H1 and H2. Because the assignment places heavier emphasis on design than on post-midterm statistical reporting, this section specifies the analysis targets and outputs but leaves detailed model-selection and formal significance-testing decisions to the later assignment.
 
 \subsection{EDA and Robustness Visualization}
 Baseline EDA (\texttt{src/eda.py}) includes class-balance and feature histograms plus class-conditional score distribution overlays. Enhanced EDA (\texttt{src/eda\_enhanced.py}) includes:
@@ -237,6 +264,9 @@ sbatch slurm/run_pipeline_easley.sbatch configs/default.yaml
 \end{verbatim}
 The Slurm wrapper maps \texttt{SLURM\_CPUS\_PER\_TASK} to simulation and feature workers by default and allows submit-time overrides through exported variables (\texttt{SIM\_JOBS}, \texttt{FEATURE\_JOBS}, \texttt{RF\_JOBS}, chunk sizes). It also sets BLAS/OpenMP thread environment variables to reduce oversubscription during multiprocessing.
 
+\subsection{Execution Hardware}
+Two execution environments are used. Development, debugging, and small validation runs are performed on a local Apple laptop with an Apple M4 CPU, 10 total CPU cores, 10 GPU cores, and 16 GB unified memory. Full-scale runs are intended for UNM CARC's Easley cluster through the Slurm script included in this repository. According to CARC's official Easley announcement, the cluster comprises 60 nodes, 3968 CPU cores, 22.5 TB RAM, 32 NVIDIA H100 GPUs, an 800 Gbps InfiniBand core network, 200 Gbps connectivity to the nodes, and a 768 TB raw all-flash parallel filesystem~\cite{carc-easley}. The current pipeline is CPU-oriented: the included Slurm script requests one node, one task, 16 CPUs per task, 64 GB memory, and does not request a GPU. Consequently, the present experiment relies on multicore CPU parallelism rather than GPU acceleration, although Easley's GPU resources would permit later extension of the workflow if GPU-capable models were introduced.
+
 \subsection{Saved Artifacts}
 Outputs are written under \texttt{outputs/} (or configured root) and include:
 \texttt{dataset.(parquet|csv)},
@@ -254,5 +284,33 @@ Reproducibility is controlled by:
   \item deterministic quantile-based threshold calibration,
   \item persisted config and output artifacts.
 \end{itemize}
+
+\begin{thebibliography}{9}
+\bibitem{numpy}
+Charles R. Harris et al.
+\newblock Array programming with NumPy.
+\newblock \emph{Nature}, 585:357--362, 2020.
+
+\bibitem{pandas}
+Wes McKinney.
+\newblock Data structures for statistical computing in Python.
+\newblock In \emph{Proceedings of the 9th Python in Science Conference}, pages 56--61, 2010.
+
+\bibitem{matplotlib}
+John D. Hunter.
+\newblock Matplotlib: A 2D graphics environment.
+\newblock \emph{Computing in Science \& Engineering}, 9(3):90--95, 2007.
+
+\bibitem{sklearn}
+F. Pedregosa et al.
+\newblock Scikit-learn: Machine learning in Python.
+\newblock \emph{Journal of Machine Learning Research}, 12:2825--2830, 2011.
+
+\bibitem{carc-easley}
+Center for Advanced Research Computing, The University of New Mexico.
+\newblock CARC prepares for deployment of new high-performance computing cluster.
+\newblock \url{https://carc.unm.edu/news--events/News/easley-cluster.html}. Accessed March 10, 2026.
+
+\end{thebibliography}
 
 \end{document}
