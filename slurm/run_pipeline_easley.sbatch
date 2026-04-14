@@ -16,9 +16,10 @@
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=16
 #SBATCH --mem=64G
-#SBATCH --time=12:00:00
+#SBATCH --time=4:00:00
 #SBATCH --partition=general
-##SBATCH --account=<carc_account>
+#SBATCH --mail-user=username@unm.edu
+#SBATCH --mail-type=All
 
 set -euo pipefail
 
