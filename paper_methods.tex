@@ -25,6 +25,10 @@ The study tests the following hypotheses.
   \item \textbf{H3:} Random Forest achieves larger AUC than CA-CFAR over the full ROC operating range.
 \end{itemize}
 These hypotheses are tested by sweeping SNR and interference power over a full factorial grid and evaluating both detectors under the same simulated data, the same fixed-\(P_{fa}\) calibration procedure, and the same train/test protocol.
+Here, fixed-\(P_{fa}\) refers to the target used during training-set threshold calibration. The achieved held-out \(P_{fa}\) is measured and reported separately, since empirical false-alarm rates can differ after applying train-calibrated thresholds to test data.
+
+\subsection{Related Work Context}
+Classical CFAR detectors are widely used in radar because they adapt thresholds to control false alarms in changing noise and clutter environments~\cite{richards}. Learned detectors have also been studied as alternatives to purely model-based detection. De la Mata-Moya et al. showed that SVM-based detectors can approximate Neyman--Pearson radar detectors at selected false-alarm operating points~\cite{delamata2017}. Carrera et al. evaluated random decision forests and recurrent neural networks for radar target detection against radar processing baselines~\cite{carrera2020}. Diskin et al. introduced CFARnet to explicitly connect deep learning with constant-false-alarm-rate constraints~\cite{diskin2024cfarnet}. This project builds on that general ML-versus-CFAR framing, but keeps the scope intentionally controlled through a synthetic SNR--interference sweep.
 
 \subsection{Independent and Dependent Variables}
 The independent factors are:
@@ -34,7 +38,7 @@ The independent factors are:
   \item interference power in dB,
   \item interference mode (\texttt{tone} by default, \texttt{burst} optional in the configuration).
 \end{itemize}
-The primary dependent response is \(P_d\) at fixed \(P_{fa}=10^{-3}\). Secondary responses are measured \(P_{fa}\), AUC, ROC shape, and \(\Delta P_d\) between detectors across conditions.
+The primary dependent response is \(P_d\) under thresholds calibrated to target \(P_{fa}=10^{-3}\). Secondary responses are measured held-out \(P_{fa}\), AUC, ROC shape, and \(\Delta P_d\) between detectors across conditions.
 
 \subsection{Software Stack and Code Structure}
 The implementation is in Python. The scientific-computing stack uses
@@ -57,7 +61,7 @@ Primary modules:
 \subsection{Default Experimental Configuration}
 Default settings from \texttt{configs/default.yaml} are shown in Table~\ref{tab:defaultcfg}.
 
-\begin{table}[h]
+\begin{table}[ht]
 \centering
 \begin{tabular}{>{\raggedright\arraybackslash}p{0.45\linewidth}p{0.45\linewidth}}
 \toprule
@@ -174,6 +178,8 @@ The engineered feature vector for each valid CUT includes:
   \item per-cell label \texttt{y}.
 \end{itemize}
 
+The inclusion of \texttt{snr\_db} and \texttt{interference\_db} is an explicit benchmark assumption, not a deployability guarantee. These metadata fields let the Random Forest learn condition-dependent thresholds, so any Random Forest advantage must be interpreted with that context in mind. A deployment-oriented follow-up should ablate these metadata fields or replace them with estimators that would be available to a real receiver.
+
 With defaults (\(n=256\), \(n_{train}=24\), \(n_{guard}=4\)), valid CUTs per trial are:
 \begin{equation}
   n_{valid} = 256 - 2(24+4) = 200.
@@ -211,6 +217,7 @@ Both detectors are calibrated to the same target false-alarm rate \(P_{fa}^{\sta
   \tau = Q_{1-P_{fa}^{\star}}\!\left(S_{noise}\right),
 \end{equation}
 where \(Q\) is the sample quantile function.
+This is a target calibration step, not a guarantee that the held-out empirical \(P_{fa}\) will be identical for both detectors. The final report therefore interprets \(P_d\) together with achieved \(P_{fa}\), and a stricter follow-up would sweep thresholds to compare detectors at exactly matched held-out \(P_{fa}\).
 
 \subsection{Evaluation Metrics}
 For threshold \(\tau\), predicted labels are:
@@ -231,7 +238,7 @@ Two reporting modes are produced:
 \end{enumerate}
 
 \subsection{Data Analysis}
-The primary analysis compares \(P_d\) at fixed \(P_{fa}\) between CA-CFAR and Random Forest over the full SNR--interference grid. The main descriptive outputs are per-condition tables, ROC curves, \(P_d\) heatmaps, and \(\Delta P_d\) heatmaps. In addition, representative easy, mid, and hard conditions are visualized with explicit spectrograms, global FFT magnitude plots, and wavelet scalograms to inspect how target structure and interference manifest in the raw simulated signal domain. A compact inferential analysis can be formed by modeling detector, SNR, interference, and their interactions, then checking whether detector-by-SNR and detector-by-interference interaction terms support hypotheses H1 and H2. Because the assignment places heavier emphasis on design than on post-midterm statistical reporting, this section specifies the analysis targets and outputs but leaves detailed model-selection and formal significance-testing decisions to the later assignment.
+The primary analysis compares \(P_d\) under target-\(P_{fa}\) calibration between CA-CFAR and Random Forest over the full SNR--interference grid. The main descriptive outputs are per-condition tables, ROC curves, \(P_d\) heatmaps, and \(\Delta P_d\) heatmaps. In addition, representative easy, mid, and hard conditions are visualized with explicit spectrograms, global FFT magnitude plots, and wavelet scalograms to inspect how target structure and interference manifest in the raw simulated signal domain. A compact inferential analysis can be formed by modeling detector, SNR, interference, and their interactions, then checking whether detector-by-SNR and detector-by-interference interaction terms support hypotheses H1 and H2. The current report should be treated as point-estimate analysis unless trial-level bootstrap confidence intervals or repeated-seed significance tests are added. Individual cells are not independent uncertainty units because cells from the same trial share the same signal and interference realization.
 
 \subsection{EDA and Robustness Visualization}
 Baseline EDA (\texttt{src/eda.py}) includes class-balance and feature histograms plus class-conditional score distribution overlays. Enhanced EDA (\texttt{src/eda\_enhanced.py}) includes:
@@ -276,12 +283,15 @@ The Slurm wrapper maps \texttt{SLURM\_CPUS\_PER\_TASK} to simulation and feature
 Two execution environments are used. Development, debugging, and small validation runs are performed on a local Apple laptop with an Apple M4 CPU, 10 total CPU cores, 10 GPU cores, and 16 GB unified memory. Full-scale runs are intended for UNM CARC's Easley cluster through the Slurm script included in this repository. According to CARC's official Easley announcement, the cluster comprises 60 nodes, 3968 CPU cores, 22.5 TB RAM, 32 NVIDIA H100 GPUs, an 800 Gbps InfiniBand core network, 200 Gbps connectivity to the nodes, and a 768 TB raw all-flash parallel filesystem~\cite{carc-easley}. The current pipeline is CPU-oriented: the included Slurm script requests one node, one task, 16 CPUs per task, 64 GB memory, and does not request a GPU. Consequently, the present experiment relies on multicore CPU parallelism rather than GPU acceleration, although Easley's GPU resources would permit later extension of the workflow if GPU-capable models were introduced.
 
 \subsection{Saved Artifacts}
-Outputs are written under \texttt{outputs/} (or configured root) and include:
-\texttt{dataset.(parquet|csv)},
-\texttt{test\_scored.(parquet|csv)},
-\texttt{metrics\_by\_condition\_cfar.csv},
-\texttt{metrics\_by\_condition\_ml.csv},
-ROC images, condition-sliced \(P_d\) plots, detector-comparison plots and tables under \texttt{outputs/analysis/}, EDA artifacts, time-frequency artifacts under \texttt{outputs/eda\_enhanced/time\_frequency/}, cached representative raw examples (\texttt{example\_trials.npz}), and \texttt{summary.txt}.
+Outputs are written under \texttt{outputs/} (or the configured root) and include:
+\begin{itemize}
+  \item \texttt{dataset.(parquet|csv)} and \texttt{test\_scored.(parquet|csv)};
+  \item \texttt{metrics\_by\_condition\_cfar.csv} and \texttt{metrics\_by\_condition\_ml.csv};
+  \item ROC images and condition-sliced \(P_d\) plots;
+  \item detector-comparison plots under \path{outputs/analysis/};
+  \item EDA artifacts and time-frequency panels under \path{outputs/eda_enhanced/time_frequency/};
+  \item cached representative raw examples (\texttt{example\_trials.npz}) and \texttt{summary.txt}.
+\end{itemize}
 
 \subsection{Reproducibility Controls}
 Reproducibility is controlled by:
@@ -295,12 +305,30 @@ Reproducibility is controlled by:
 \end{itemize}
 
 \section{Discussion}
-The post-processing stage is organized to support a concise, evidence-driven discussion section. In particular, \texttt{outputs/analysis/delta\_pd\_ml\_minus\_cfar\_heatmap.png} directly summarizes where the learned detector gains or loses relative to CA-CFAR across the full experimental grid, while \texttt{pd\_vs\_interference\_snr\_\*.png} and \texttt{pd\_vs\_snr\_interf\_\*.png} provide targeted slices for interpreting hypotheses H1 and H2. The spectrogram, FFT, and wavelet diagnostics further support qualitative discussion by linking detector performance trends back to the visible structure of target returns and interference patterns in the simulated signal domain.
+The post-processing stage is organized to support a concise, evidence-driven discussion section. In particular, \texttt{outputs/analysis/delta\_pd\_ml\_minus\_cfar\_heatmap.png} directly summarizes where the learned detector gains or loses relative to CA-CFAR across the full experimental grid, while \texttt{pd\_vs\_interference\_snr\_\*.png} and \texttt{pd\_vs\_snr\_interf\_\*.png} provide targeted slices for interpreting hypotheses H1 and H2. The spectrogram, FFT, and wavelet diagnostics further support qualitative discussion by linking detector performance trends back to the visible structure of target returns and interference patterns in the simulated signal domain. The discussion should explicitly address two limitations: empirical \(P_{fa}\) mismatch after held-out evaluation, and the fact that condition metadata gives the Random Forest information that may not be available in deployment.
 
 \section{Conclusion}
-The final conclusion should answer the stated research question by combining three layers of evidence: overall ROC/AUC comparison, condition-wise \(P_d\) advantage surfaces, and robustness slices over SNR and interference. The analysis-only workflow is designed to regenerate these artifacts from existing outputs without rerunning the full experiment, making it easier to revise plots, tables, and narrative structure while keeping the final document aligned with the grading criteria for clarity, logical organization, and relevance of evidence.
+The final conclusion should answer the stated research question by combining three layers of evidence: overall ROC/AUC comparison, condition-wise \(P_d\) advantage surfaces, and robustness slices over SNR and interference. Any \(P_d\) advantage should be qualified if achieved \(P_{fa}\) values are not matched, while AUC can be used as a threshold-independent separability check. The analysis-only workflow is designed to regenerate these artifacts from existing outputs without rerunning the full experiment, making it easier to revise plots, tables, and narrative structure while keeping the final document aligned with the grading criteria for clarity, logical organization, and relevance of evidence.
 
-\begin{thebibliography}{9}
+\begin{thebibliography}{99}
+\bibitem{carrera2020}
+Enrique V. Carrera, Fernando Lara, Marcelo Ortiz, Alexis Tinoco, and Ruben Leon.
+\newblock Target detection using radar processors based on machine learning.
+\newblock In \emph{2020 IEEE ANDESCON}, 2020.
+\newblock \href{https://doi.org/10.1109/ANDESCON50619.2020.9272173}{doi:10.1109/ANDESCON50619.2020.9272173}.
+
+\bibitem{delamata2017}
+David de la Mata-Moya, Maria Pilar Jarabo-Amores, Jaime Martin de Nicolas, and Manuel Rosa-Zurera.
+\newblock Approximating the Neyman--Pearson detector with 2C-SVMs. Application to radar detection.
+\newblock \emph{Signal Processing}, 131:364--375, 2017.
+\newblock \href{https://doi.org/10.1016/j.sigpro.2016.08.021}{doi:10.1016/j.sigpro.2016.08.021}.
+
+\bibitem{diskin2024cfarnet}
+Tzvi Diskin, Yiftach Beer, Uri Okun, and Ami Wiesel.
+\newblock CFARnet: Deep learning for target detection with constant false alarm rate.
+\newblock \emph{Signal Processing}, 223:109543, 2024.
+\newblock \href{https://doi.org/10.1016/j.sigpro.2024.109543}{doi:10.1016/j.sigpro.2024.109543}.
+
 \bibitem{numpy}
 Charles R. Harris et al.
 \newblock Array programming with NumPy.
@@ -320,6 +348,11 @@ John D. Hunter.
 F. Pedregosa et al.
 \newblock Scikit-learn: Machine learning in Python.
 \newblock \emph{Journal of Machine Learning Research}, 12:2825--2830, 2011.
+
+\bibitem{richards}
+Mark A. Richards.
+\newblock \emph{Fundamentals of Radar Signal Processing}.
+\newblock McGraw-Hill, 2nd edition, 2014.
 
 \bibitem{carc-easley}
 Center for Advanced Research Computing, The University of New Mexico.
