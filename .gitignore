@@ -12,6 +12,9 @@ outputs/
 *.csv
 *.png
 *.pdf
+*.aux
+*.log
+*.out
 
 # notebooks checkpoints
 .ipynb_checkpoints/

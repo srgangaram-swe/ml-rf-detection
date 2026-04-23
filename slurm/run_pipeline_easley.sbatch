@@ -9,6 +9,7 @@
 # Notes:
 #   - If config path is omitted, defaults to configs/default.yaml.
 #   - SIM_JOBS and FEATURE_JOBS default to SLURM_CPUS_PER_TASK.
+#   - Set BUILD_REPORT=0 to skip final_project.pdf compilation.
 #SBATCH --job-name=rf-detection
 #SBATCH --output=logs/rf-detection-%j.out
 #SBATCH --error=logs/rf-detection-%j.err
@@ -46,6 +47,7 @@ FEATURE_JOBS="${FEATURE_JOBS:-${CPUS}}"
 RF_JOBS="${RF_JOBS:-${CPUS}}"
 SIM_CHUNKSIZE="${SIM_CHUNKSIZE:-100}"
 FEATURE_CHUNKSIZE="${FEATURE_CHUNKSIZE:-50}"
+BUILD_REPORT="${BUILD_REPORT:-1}"
 
 # Prevent oversubscription when multiprocessing is active.
 export OMP_NUM_THREADS="${OMP_NUM_THREADS:-1}"
@@ -55,8 +57,11 @@ export NUMEXPR_NUM_THREADS="${NUMEXPR_NUM_THREADS:-1}"
 
 echo "[slurm] CONFIG_PATH=${CONFIG_PATH}"
 echo "[slurm] CPUS=${CPUS} SIM_JOBS=${SIM_JOBS} FEATURE_JOBS=${FEATURE_JOBS} RF_JOBS=${RF_JOBS}"
+echo "[slurm] BUILD_REPORT=${BUILD_REPORT}"
 
 cd "${ROOT_DIR}"
+
+echo "[slurm] Running full pipeline..."
 python -m src.pipeline \
   --config "${CONFIG_PATH}" \
   --sim-n-jobs "${SIM_JOBS}" \
@@ -64,3 +69,19 @@ python -m src.pipeline \
   --n-jobs "${FEATURE_JOBS}" \
   --mp-chunksize "${FEATURE_CHUNKSIZE}" \
   --rf-n-jobs "${RF_JOBS}"
+
+echo "[slurm] Running analysis-only post-processing..."
+python -m src.run_analysis_only --config "${CONFIG_PATH}"
+
+if [[ "${BUILD_REPORT}" == "1" ]]; then
+  if command -v pdflatex >/dev/null 2>&1; then
+    echo "[slurm] Building final_project.pdf..."
+    ./build_final_report.sh
+  else
+    echo "[slurm] pdflatex not found; skipping report build. Set BUILD_REPORT=0 to silence this path."
+  fi
+else
+  echo "[slurm] BUILD_REPORT=0; skipping final_project.pdf build."
+fi
+
+echo "[slurm] Done. Key outputs: outputs/, outputs/analysis/, final_project.pdf if report build was enabled."

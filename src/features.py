@@ -10,6 +10,9 @@ import multiprocessing as mp
 def build_features_for_trial(
     x: np.ndarray,
     y: np.ndarray,
+    trial_id: int,
+    trial_seed: int,
+    target_present: bool,
     snr_db: float,
     interference_db: float,
     n_train: int,
@@ -37,6 +40,10 @@ def build_features_for_trial(
         cut = float(power[i])
 
         rows.append({
+            "trial_id": int(trial_id),
+            "trial_seed": int(trial_seed),
+            "cut_idx": int(i),
+            "target_present": bool(target_present),
             "cut_power": cut,
             "log_cut_power": float(np.log(cut + 1e-12)),
             "train_mean": train_mean,
@@ -58,6 +65,9 @@ def _trial_to_df(args):
     x, y, meta, n_train, n_guard = args
     return build_features_for_trial(
         x=x, y=y,
+        trial_id=meta["trial_id"],
+        trial_seed=meta["trial_seed"],
+        target_present=meta["target_present"],
         snr_db=meta["snr_db"],
         interference_db=meta["interference_db"],
         n_train=n_train,

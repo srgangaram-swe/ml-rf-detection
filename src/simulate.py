@@ -36,10 +36,12 @@ def generate_trial(
     # Decide target presence
     target_present = rng.random() < p_target
     y = np.zeros(n_cells, dtype=np.int32)
+    target_center = None
 
     if target_present:
         # Pick center cell away from edges so CFAR windows exist
         center = rng.integers(low=max(32, 0), high=min(n_cells - 32, n_cells))
+        target_center = int(center)
         idx = np.arange(n_cells)
 
         # Target "shape": gaussian across bins; complex random phase
@@ -85,12 +87,15 @@ def generate_trial(
         "snr_db": float(snr_db),
         "interference_db": float(interference_db),
         "target_present": bool(target_present),
+        "target_center": target_center,
     }
     return x, y, meta
 
 
 def _generate_trial_from_seed(args):
     (
+        trial_id,
+        condition_id,
         seed_i,
         n_cells,
         p_target,
@@ -104,7 +109,7 @@ def _generate_trial_from_seed(args):
         tone_cycles,
     ) = args
     rng = np.random.default_rng(seed_i)
-    return generate_trial(
+    x, y, meta = generate_trial(
         rng=rng,
         n_cells=n_cells,
         p_target=p_target,
@@ -117,6 +122,11 @@ def _generate_trial_from_seed(args):
         burst_prob=burst_prob,
         tone_cycles=tone_cycles,
     )
+    meta = dict(meta)
+    meta["trial_id"] = int(trial_id)
+    meta["condition_id"] = int(condition_id)
+    meta["trial_seed"] = int(seed_i)
+    return x, y, meta
 
 
 def simulate_conditions(
@@ -142,19 +152,23 @@ def simulate_conditions(
     n_jobs = max(1, int(n_jobs))
 
     trial_specs = []
+    condition_id = 0
     for snr_db in snr_db_values:
         for interf_db in interference_db_values:
             for _ in range(n_trials_per_condition):
-                trial_specs.append((float(snr_db), float(interf_db)))
+                trial_specs.append((condition_id, float(snr_db), float(interf_db)))
+            condition_id += 1
 
     n_trials = len(trial_specs)
     seed_rng = np.random.default_rng(seed)
     trial_seeds = seed_rng.integers(low=0, high=np.iinfo(np.uint64).max, size=n_trials, dtype=np.uint64)
 
     work = []
-    for i, (snr_db, interf_db) in enumerate(trial_specs):
+    for trial_id, (condition_id, snr_db, interf_db) in enumerate(trial_specs):
         work.append((
-            int(trial_seeds[i]),
+            trial_id,
+            condition_id,
+            int(trial_seeds[trial_id]),
             n_cells,
             p_target,
             noise_sigma,

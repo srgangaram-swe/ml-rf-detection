@@ -38,10 +38,14 @@ rf-detection-pipeline/
     pipeline.py                   # Full pipeline: simulate -> train -> evaluate -> baseline EDA
     eda.py                        # Baseline EDA plots
     eda_enhanced.py               # Enhanced EDA (heatmaps, score distributions, ΔPd robustness)
+    post_analysis.py              # Analysis-only regeneration for writeup-ready plots/tables
+    time_frequency.py             # Spectrogram / FFT / wavelet diagnostics for representative trials
     run_eda_only.py               # EDA-only runner (reads existing outputs)
+    run_analysis_only.py          # Analysis-only runner (reads existing outputs)
   requirements.txt                # Python dependencies
   run_pipeline.sh                 # Full pipeline runner (generate data + train + evaluate + EDA)
   run_eda_only.sh                 # EDA-only runner (uses existing outputs; fast)
+  run_analysis_only.sh            # Analysis-only runner (uses existing outputs; writeup-oriented)
   slurm/
     run_pipeline_easley.sbatch    # Slurm job script for UNM CARC Easley
   README.md                       # This file
@@ -60,6 +64,28 @@ python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
+```
+
+### 2) Optional: build the Docker image
+
+The repository includes a `Dockerfile` that installs both the Python stack and a LaTeX toolchain for compiling the final report:
+
+```bash
+docker build -t rf-detection-pipeline .
+```
+
+Run an interactive container from the repo root with:
+
+```bash
+docker run --rm -it -v "$(pwd)/outputs:/app/outputs" rf-detection-pipeline
+```
+
+Inside the container, you can run the pipeline, analysis-only workflow, and `pdflatex`.
+
+Alternatively, use Compose:
+
+```bash
+docker compose run --rm rf-detection-pipeline
 ```
 
 ---
@@ -135,6 +161,12 @@ Common files (exact names depend on config and implementation choices):
 * `outputs/eda_enhanced/`
 
   * Enhanced plots (heatmaps; ΔPd degradation; score distributions)
+* `outputs/eda_enhanced/time_frequency/`
+
+  * Spectrogram, FFT, and wavelet diagnostics for representative trials, plus cached raw example signals
+* `outputs/analysis/`
+
+  * Writeup-oriented comparison plots, detector-advantage tables, and hypothesis summary files
 
 ---
 
@@ -166,6 +198,44 @@ outputs/eda_enhanced/
 * `score_dist_cfar_score.png`, `score_dist_ml_score.png`
 
   * Score separability for y=0 vs y=1
+* `time_frequency/*.png`
+
+  * Explicit spectrogram plots and companion FFT/wavelet summaries for easy, mid, and hard conditions
+* `time_frequency/example_trials.npz`
+
+  * Cached raw example signals and labels so time-frequency plots can be regenerated with exact provenance
+
+## Running Analysis Only (Writeup-Oriented)
+
+If the full pipeline has already been run and `outputs/` exists, regenerate the analysis package with:
+
+```bash
+./run_analysis_only.sh configs/default.yaml
+```
+
+This rebuilds the plots and tables most useful for the final writeup without resimulating or retraining:
+
+* `outputs/analysis/roc_comparison.png`
+
+  * Direct ROC comparison for H3
+* `outputs/analysis/delta_pd_ml_minus_cfar_heatmap.png`
+
+  * Condition-wise detector advantage tied to the research question
+* `outputs/analysis/delta_auc_ml_minus_cfar_heatmap.png`
+
+  * Condition-wise separability advantage
+* `outputs/analysis/pd_vs_interference_snr_*.png`
+
+  * Interference-robustness slices for H2
+* `outputs/analysis/detector_comparison_by_condition.csv`
+
+  * Consolidated per-condition table for the Results section
+* `outputs/analysis/hypothesis_checks.csv`
+
+  * Compact quantitative checks for H1-H3
+* `outputs/analysis/writeup_summary.md`
+
+  * Discussion/conclusion prompts and figure map for the final document
 
 ---
 
@@ -190,6 +260,16 @@ outputs/eda_enhanced/
 * **Pd at fixed Pfa (Pfa = 1e-3)**
 
 This is the most operationally fair comparison point across detectors and aligns with standard radar detection evaluation practice.
+
+### Split hygiene
+
+* Train/validation/test splitting is performed by `trial_id`, stratified within each `(snr_db, interference_db)` condition.
+* This prevents cells from the same simulated trial from leaking across splits.
+
+### Writeup alignment
+
+* The post-analysis path is designed to answer the stated research question directly rather than only producing diagnostic plots.
+* Detector-comparison heatmaps, Pd-vs-interference slices, and hypothesis summary tables are intended to map cleanly into Results, Discussion, and Conclusion sections.
 
 ---
 

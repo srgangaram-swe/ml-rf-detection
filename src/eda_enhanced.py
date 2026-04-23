@@ -172,10 +172,13 @@ def summarize_pfa_stability(metrics_df: pd.DataFrame, out_dir: Path, name: str) 
     If we have a per-condition Pfa column (e.g. 'pfa'), summarize stability.
     """
     _ensure_dir(out_dir)
-    if "pfa" not in metrics_df.columns:
+    pfa_col = "pfa"
+    if pfa_col not in metrics_df.columns and "pfa_check" in metrics_df.columns:
+        pfa_col = "pfa_check"
+    if pfa_col not in metrics_df.columns:
         return
 
-    pfa = metrics_df["pfa"].to_numpy(dtype=float)
+    pfa = metrics_df[pfa_col].to_numpy(dtype=float)
     summary = {
         "detector": name,
         "pfa_mean": float(np.mean(pfa)),

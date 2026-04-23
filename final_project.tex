@@ -1,0 +1,221 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{float}
+\usepackage{hyperref}
+\usepackage{xcolor}
+
+\graphicspath{{outputs/analysis/}{outputs/eda_enhanced/}{outputs/eda_enhanced/time_frequency/}}
+
+\title{Detection Robustness Under Low SNR and Interference:\\CA-CFAR versus Random Forest on a Synthetic RF Benchmark}
+\author{Saif Ryan Gangaram \and Julian Fong \and Alejandro Magana Guillen}
+\date{}
+
+% Results placeholders. These are updated after the final pipeline run.
+\newcommand{\OverallCFARPd}{0.4731}
+\newcommand{\OverallCFARPfa}{0.000970}
+\newcommand{\OverallCFARAUC}{0.9050}
+\newcommand{\OverallMLPd}{0.7424}
+\newcommand{\OverallMLPfa}{0.002361}
+\newcommand{\OverallMLAUC}{0.9568}
+\newcommand{\LowSNRDeltaPd}{0.1128}
+\newcommand{\LowSNRPositiveShare}{0.8500}
+\newcommand{\RobustnessAdvantage}{-0.0063}
+\newcommand{\ConditionAUCAdvantage}{0.0166}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+This project studies how detection performance degrades for a classical CA-CFAR-style detector compared with a supervised Random Forest detector as signal-to-noise ratio (SNR) decreases and structured interference increases. A fully synthetic RF benchmark was built to control the noise model, target model, and interference conditions while keeping the comparison fair through a shared fixed-false-alarm-rate calibration protocol. The final experiment spans 45 environmental conditions, 90{,}000 trials, and 18.0 million labeled cells under test. Random Forest improved overall held-out \(P_d\) from 0.4731 to 0.7424 and AUC from 0.9050 to 0.9568. Low-SNR results supported the expected learned-detector advantage, but interference robustness was mixed rather than uniformly better for Random Forest.
+\end{abstract}
+
+\section{Research Question and Hypotheses}
+The research question is:
+\begin{quote}
+\emph{How does detection performance, measured by probability of detection at a fixed false-alarm rate, degrade for CA-CFAR compared with a Random Forest classifier as SNR decreases and interference power increases under an AWGN noise model?}
+\end{quote}
+
+The project evaluates three hypotheses.
+\begin{itemize}
+  \item \textbf{H1 (low-SNR advantage):} at fixed \(P_{fa}=10^{-3}\), Random Forest achieves higher \(P_d\) than CA-CFAR in the low-to-moderate SNR regime.
+  \item \textbf{H2 (interference robustness):} for fixed SNR, \(P_d\) degrades less rapidly with increasing interference power for Random Forest than for CA-CFAR.
+  \item \textbf{H3 (global separability):} Random Forest yields larger AUC than CA-CFAR over the full ROC operating range.
+\end{itemize}
+
+These hypotheses matter because the intended comparison is not only ``which detector wins overall,'' but also \emph{where} each detector succeeds or fails as the environment becomes more hostile.
+
+\section{Methods}
+\subsection{Experimental Design}
+The benchmark uses a full-factorial design over 9 SNR settings and 5 interference-power settings, for 45 total operating conditions. For each condition, 2000 Monte Carlo trials are simulated, producing 90{,}000 trials overall. Each trial contains 256 complex-valued range cells. With \(n_{train}=24\) and \(n_{guard}=4\), the number of valid cells under test per trial is
+\begin{equation}
+  n_{valid} = 256 - 2(24+4) = 200,
+\end{equation}
+which yields 18.0 million labeled rows in the final feature table.
+
+The independent variables are detector type, SNR, and interference power. The primary response is \(P_d\) at fixed \(P_{fa}=10^{-3}\). Secondary responses are AUC, empirical \(P_{fa}\) at the selected threshold, and detector advantage
+\begin{equation}
+  \Delta P_d = P_{d,\mathrm{ML}} - P_{d,\mathrm{CFAR}}.
+\end{equation}
+
+\subsection{Synthetic Signal Model}
+For each range-cell index \(k\), the received sample is
+\begin{equation}
+  x_k = n_k + t_k + i_k,
+\end{equation}
+where \(n_k\) is complex additive white Gaussian noise, \(t_k\) is an optional target return, and \(i_k\) is structured interference. Noise is generated as
+\begin{equation}
+  n_k = \frac{\sigma}{\sqrt{2}}(a_k + jb_k), \qquad a_k,b_k \sim \mathcal{N}(0,1).
+\end{equation}
+If a target is present, a Gaussian envelope with random phase is injected and scaled to match the desired SNR. Tone interference is implemented as a complex sinusoidal ripple across bins; burst interference is supported as an optional sparse complex process.
+
+\subsection{Features and Split Strategy}
+Per-cell features include the CUT power, log power, training-window mean/median/standard deviation, CUT-to-training ratios, guard mean, and condition metadata. To preserve reproducibility and prevent leakage, the dataset stores \texttt{trial\_id}, \texttt{trial\_seed}, and \texttt{cut\_idx}. Train/validation/test splitting is performed by trial ID within each condition, so cells from the same simulated trial never appear in multiple splits.
+
+\subsection{Detection Models}
+The CA-CFAR-style baseline score is
+\begin{equation}
+  S_{\mathrm{CFAR}} = \frac{p_i}{\mu_{train} + 10^{-12}},
+\end{equation}
+implemented from engineered features for an apples-to-apples comparison. The machine-learning detector is a \texttt{RandomForestClassifier} with 300 trees, balanced class weights, minimum leaf size 2, and fixed \texttt{random\_state}=0.
+
+\subsection{Threshold Calibration}
+Both detectors are calibrated to the same operating point using the empirical upper-tail quantile of training-set noise-only scores:
+\begin{equation}
+  \tau = Q_{1-P_{fa}^{\star}}(S_{noise}), \qquad P_{fa}^{\star}=10^{-3}.
+\end{equation}
+This keeps the comparison operationally fair by forcing each detector to target the same false-alarm rate before evaluation.
+
+\section{Data Analysis}
+The analysis is organized to answer the research question directly rather than only to generate diagnostics. Three complementary views are used.
+\begin{enumerate}
+  \item \textbf{Global performance:} overall ROC curves and AUC summarize separability across the entire held-out test set.
+  \item \textbf{Condition-wise robustness:} per-condition \(P_d\) and AUC surfaces over the SNR--interference grid identify where each detector gains or loses.
+  \item \textbf{Signal interpretation:} spectrograms, FFT magnitude plots, and wavelet scalograms connect performance differences back to visible target and interference structure in representative easy, mid, and hard conditions.
+\end{enumerate}
+
+The main artifacts used in the report are generated automatically by the post-analysis workflow:
+\texttt{roc\_comparison.png},
+\texttt{delta\_pd\_ml\_minus\_cfar\_heatmap.png},
+\texttt{pd\_vs\_interference\_snr\_-8.png},
+and time-frequency summary panels under \texttt{outputs/eda\_enhanced/time\_frequency/}.
+
+\section{Results}
+The final grouped split produced 12.6 million training rows, 2.7 million validation rows, and 2.7 million test rows. Table~\ref{tab:overallmetrics} summarizes the headline detector metrics at thresholds selected on training noise-only samples.
+
+\begin{table}[H]
+\centering
+\begin{tabular}{lccc}
+\toprule
+Detector & \(P_d\) & \(P_{fa}\) & AUC \\
+\midrule
+CA-CFAR & \OverallCFARPd & \OverallCFARPfa & \OverallCFARAUC \\
+Random Forest & \OverallMLPd & \OverallMLPfa & \OverallMLAUC \\
+\bottomrule
+\end{tabular}
+\caption{Overall held-out test-set metrics at train-calibrated fixed-\(P_{fa}\) thresholds.}
+\label{tab:overallmetrics}
+\end{table}
+
+Figure~\ref{fig:roc} shows the global ROC comparison. Random Forest achieved the larger AUC, supporting H3 at the full-test-set level.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.72\linewidth]{roc_comparison.png}
+\caption{Overall ROC comparison on the held-out test set.}
+\label{fig:roc}
+\end{figure}
+
+Figure~\ref{fig:deltapd} is the most direct answer to the research question because it shows the detector advantage surface over the entire SNR--interference grid. Positive values indicate regions where Random Forest achieves higher \(P_d\) than CA-CFAR at the same fixed false-alarm target.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.84\linewidth]{delta_pd_ml_minus_cfar_heatmap.png}
+\caption{Condition-wise detector advantage, defined as \(P_{d,\mathrm{ML}}-P_{d,\mathrm{CFAR}}\).}
+\label{fig:deltapd}
+\end{figure}
+
+The low-SNR summary extracted from the condition table is:
+\begin{itemize}
+  \item mean \(\Delta P_d\) for SNR \(\leq -8\) dB: \textbf{\LowSNRDeltaPd};
+  \item fraction of low-SNR conditions where Random Forest beats CA-CFAR: \textbf{\LowSNRPositiveShare}.
+\end{itemize}
+These two numbers operationalize H1 by asking whether the Random Forest advantage is both positive on average and consistently positive across stressed conditions. The positive mean advantage and 85\% positive-condition share support H1.
+
+To examine H2, Figure~\ref{fig:pdinterf} plots \(P_d\) as interference increases at a representative low SNR slice. The corresponding summary statistic from the post-analysis table is the mean robustness advantage
+\begin{equation}
+  \mathrm{Adv}_{robust} = \Delta P_{d,\mathrm{ML}}^{high-low\ interference} - \Delta P_{d,\mathrm{CFAR}}^{high-low\ interference} = \RobustnessAdvantage.
+\end{equation}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.72\linewidth]{pd_vs_interference_snr_-8.png}
+\caption{Example interference-robustness slice at SNR \(=-8\) dB.}
+\label{fig:pdinterf}
+\end{figure}
+
+Finally, Figure~\ref{fig:tf} links detector behavior back to the signal domain. The panel combines the power trace, FFT magnitude, spectrogram, and wavelet scalogram for a representative mid-difficulty condition. This figure is especially useful in the discussion because it shows how tone interference creates structured energy patterns that can challenge local-threshold detectors differently than a learned classifier.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.88\linewidth]{mid_snr_-4_interf_-10_time_frequency.png}
+\caption{Time-frequency summary for a representative mid-difficulty condition.}
+\label{fig:tf}
+\end{figure}
+
+Across the full condition table, the mean AUC advantage for Random Forest is \textbf{\ConditionAUCAdvantage}. This supports or weakens H3 at the condition-wise level, complementing the global ROC result.
+
+\section{Discussion}
+The main result is not simply that one detector is universally better than the other. Instead, the detector-comparison heatmap shows whether the learned model gains primarily in low-SNR regimes, in high-interference regimes, or in both. If the positive regions cluster in the lower-left or upper-right corners of the condition grid, that pattern directly informs the answer to the research question.
+
+Several design choices strengthen the credibility of the conclusions. First, the data split is grouped by trial, preventing the leakage that would otherwise occur if neighboring cells from the same realization appeared in multiple splits. Second, both detectors are matched at a fixed false-alarm target before comparison. Third, the post-analysis workflow produces both aggregate and condition-wise summaries, which helps prevent an overall AUC improvement from hiding local failure modes.
+
+The time-frequency diagnostics also matter for interpretation. CA-CFAR relies on local statistics, so structured interference can inflate the local background estimate and suppress target detections even when target energy is visually present. A learned detector can exploit richer feature interactions, but it may also gain partly from condition metadata or from the specific synthetic assumptions of the benchmark. For that reason, the results should be interpreted as evidence about this controlled synthetic setting, not as a universal claim for all RF detection problems.
+
+\section{Conclusion}
+This project developed an end-to-end synthetic RF detection pipeline to answer a focused robustness question: how CA-CFAR and Random Forest degrade as SNR decreases and interference increases. The workflow spans experiment design, deterministic simulation, leakage-safe splitting, detector calibration, statistical evaluation, and writeup-oriented post-analysis.
+
+The final answer is regime-dependent. Random Forest clearly improved global separability and low-SNR detection, supporting H1 and H3. However, H2 was not uniformly supported: the average interference-robustness advantage was slightly negative, and the per-SNR slices showed mixed behavior. The best conclusion is therefore qualified: the learned detector is stronger overall and especially useful in many low-SNR settings, but it is not automatically more robust to every interference increase in this synthetic benchmark.
+
+Future extensions should include leakage-safe feature ablations, confidence intervals across repeated seeds, and additional interference models so that the conclusions can be tested for sensitivity rather than only reported at one configuration.
+
+\begin{thebibliography}{9}
+\bibitem{breiman2001}
+Leo Breiman.
+\newblock Random forests.
+\newblock \emph{Machine Learning}, 45(1):5--32, 2001.
+
+\bibitem{harris2020}
+Charles R. Harris et al.
+\newblock Array programming with NumPy.
+\newblock \emph{Nature}, 585:357--362, 2020.
+
+\bibitem{hunter2007}
+John D. Hunter.
+\newblock Matplotlib: A 2D graphics environment.
+\newblock \emph{Computing in Science \& Engineering}, 9(3):90--95, 2007.
+
+\bibitem{mckinney2010}
+Wes McKinney.
+\newblock Data structures for statistical computing in Python.
+\newblock In \emph{Proceedings of the 9th Python in Science Conference}, pages 56--61, 2010.
+
+\bibitem{pedregosa2011}
+F. Pedregosa et al.
+\newblock Scikit-learn: Machine learning in Python.
+\newblock \emph{Journal of Machine Learning Research}, 12:2825--2830, 2011.
+
+\bibitem{richards2014}
+Mark A. Richards.
+\newblock \emph{Fundamentals of Radar Signal Processing}.
+\newblock McGraw-Hill, 2nd edition, 2014.
+
+\bibitem{virtanen2020}
+Pauli Virtanen et al.
+\newblock SciPy 1.0: Fundamental algorithms for scientific computing in Python.
+\newblock \emph{Nature Methods}, 17:261--272, 2020.
+\end{thebibliography}
+
+\end{document}

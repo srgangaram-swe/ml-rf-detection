@@ -1,0 +1,10 @@
+services:
+  rf-detection-pipeline:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: rf-detection-pipeline:latest
+    working_dir: /app
+    volumes:
+      - ./outputs:/app/outputs
+    command: bash

@@ -1,0 +1,15 @@
+.git
+.gitignore
+.venv
+__pycache__
+*.pyc
+*.pyo
+*.pyd
+*.parquet
+*.csv
+*.png
+*.pdf
+outputs
+paper_methods.aux
+paper_methods.log
+paper_methods.out

@@ -18,27 +18,67 @@ from .metrics import (
     pd_pfa_at_threshold,
 )
 from .eda import save_basic_eda
+from .time_frequency import save_time_frequency_analysis
 
 
 def split_by_trial(df: pd.DataFrame, train_frac: float, val_frac: float, test_frac: float, seed: int):
     """
-    Row-wise split (fast). Recommended upgrade: add trial_id and do a grouped split to prevent leakage.
+    Leakage-safe split by trial_id, stratified across (snr_db, interference_db) conditions.
     """
     total = train_frac + val_frac + test_frac
     if not np.isclose(total, 1.0):
         raise ValueError(f"train/val/test fractions must sum to 1. Got {total}")
+    if "trial_id" not in df.columns:
+        raise ValueError("Dataset is missing trial_id; rerun feature generation with trial metadata enabled.")
 
     rng = np.random.default_rng(seed)
-    idx = rng.permutation(len(df))
-    n = len(df)
-    n_train = int(train_frac * n)
-    n_val = int(val_frac * n)
+    train_parts = []
+    val_parts = []
+    test_parts = []
 
-    train_idx = idx[:n_train]
-    val_idx = idx[n_train : n_train + n_val]
-    test_idx = idx[n_train + n_val :]
+    for (_, _), cond_df in df.groupby(["snr_db", "interference_db"], sort=True):
+        trial_ids = cond_df["trial_id"].drop_duplicates().to_numpy()
+        perm = rng.permutation(trial_ids)
+        n_trials = len(perm)
+        if n_trials == 1:
+            n_train, n_val, n_test = 1, 0, 0
+        elif n_trials == 2:
+            n_train, n_val, n_test = 1, 0, 1
+        else:
+            desired = np.array([train_frac, val_frac, test_frac], dtype=float) * n_trials
+            counts = np.floor(desired).astype(int)
+            counts = np.maximum(counts, np.array([1, 1, 1], dtype=int))
 
-    return df.iloc[train_idx].copy(), df.iloc[val_idx].copy(), df.iloc[test_idx].copy()
+            while counts.sum() > n_trials:
+                idx = int(np.argmax(counts - desired))
+                if counts[idx] > 1:
+                    counts[idx] -= 1
+                else:
+                    break
+
+            while counts.sum() < n_trials:
+                idx = int(np.argmax(desired - counts))
+                counts[idx] += 1
+
+            n_train, n_val, n_test = map(int, counts)
+
+        train_ids = set(map(int, perm[:n_train]))
+        val_ids = set(map(int, perm[n_train : n_train + n_val]))
+        test_ids = set(map(int, perm[n_train + n_val : n_train + n_val + n_test]))
+
+        train_parts.append(cond_df.loc[cond_df["trial_id"].isin(train_ids)])
+        val_parts.append(cond_df.loc[cond_df["trial_id"].isin(val_ids)])
+        test_parts.append(cond_df.loc[cond_df["trial_id"].isin(test_ids)])
+
+    train_df = pd.concat(train_parts, ignore_index=True)
+    val_df = pd.concat(val_parts, ignore_index=True)
+    test_df = pd.concat(test_parts, ignore_index=True)
+
+    train_df = train_df.iloc[rng.permutation(len(train_df))].copy()
+    val_df = val_df.iloc[rng.permutation(len(val_df))].copy()
+    test_df = test_df.iloc[rng.permutation(len(test_df))].copy()
+
+    return train_df, val_df, test_df
 
 
 def _safe_write_parquet_or_csv(df: pd.DataFrame, parquet_path: Path, csv_path: Path) -> None:
@@ -115,7 +155,7 @@ def main():
     n_cells = int(sim["n_cells"])
     n_train = int(cfg.get("cfar.n_train"))
     n_guard = int(cfg.get("cfar.n_guard"))
-    valid_per_trial = max(0, n_cells - 2 * (n_train + n_guard + 1))
+    valid_per_trial = max(0, n_cells - 2 * (n_train + n_guard))
     est_rows = len(trials) * valid_per_trial
     print(f"[stage] Estimated dataset rows ~ {est_rows:,} (valid CUTs per trial ~ {valid_per_trial})")
 
@@ -293,6 +333,9 @@ def main():
             f.write(f"{k.upper()}: Pd={v['pd']:.4f}  Pfa={v['pfa']:.6g}  AUC={v['auc']:.4f}\n")
 
     print(summary_path.read_text(encoding="utf-8"))
+
+    print("[stage] Time-frequency example analysis...")
+    save_time_frequency_analysis(cfg, out_root, trials=trials)
     print(f"[done] Artifacts written to: {out_root.resolve()}")
 
 

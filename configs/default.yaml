@@ -40,6 +40,23 @@ ml:
 eda:
   max_rows_for_pairplots: 8000         # avoid huge plot generation
 
+analysis:
+  time_frequency:
+    enabled: true
+    max_attempts: 32
+    spectrogram_nperseg: 32
+    wavelet_scales: [2, 4, 8, 16, 32]
+    example_conditions:
+      - name: easy
+        snr_db: 12
+        interference_db: -30
+      - name: mid
+        snr_db: -4
+        interference_db: -10
+      - name: hard
+        snr_db: -20
+        interference_db: 10
+
 runtime:
   sim_n_jobs: 1                        # trial simulation workers (-1 uses all visible cores)
   sim_mp_chunksize: 100                # worker batch size for simulation pool

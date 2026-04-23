@@ -51,6 +51,7 @@ Primary modules:
   \item \texttt{src/metrics.py}: \(P_d\), \(P_{fa}\), ROC, AUC, and condition-wise aggregation.
   \item \texttt{src/pipeline.py}: end-to-end orchestration.
   \item \texttt{src/eda.py}, \texttt{src/eda\_enhanced.py}: data-quality and robustness visualizations.
+  \item \texttt{src/time\_frequency.py}: spectrogram, FFT, and wavelet diagnostics for representative trials.
 \end{itemize}
 
 \subsection{Default Experimental Configuration}
@@ -91,7 +92,7 @@ Runtime feature workers & \(-1\) \\
 The full condition grid contains \(9 \times 5 = 45\) SNR--interference combinations. With \(2000\) trials per combination, the total number of simulated trials is \(90{,}000\).
 
 \subsection{Number of Experiments and Rationale}
-The experiment uses a full factorial design over 45 environmental conditions, defined by 9 SNR values and 5 interference values. For each condition, 2000 Monte Carlo trials are simulated, for a total of 90{,}000 trials. This number was chosen for two reasons. First, it provides enough repeated realizations per condition to stabilize empirical estimates of \(P_d\), \(P_{fa}\), and AUC under random noise, random target placement, and random target phase. Second, because threshold calibration uses the \(0.999\) empirical quantile of noise-only scores, a large number of samples is required to estimate that upper-tail threshold with acceptable variance. Under the default configuration, each trial contributes 198 valid cells under test, so the dataset contains approximately 17.82 million labeled rows, which is large enough to support stable condition-wise comparisons while remaining computationally tractable on the target hardware.
+The experiment uses a full factorial design over 45 environmental conditions, defined by 9 SNR values and 5 interference values. For each condition, 2000 Monte Carlo trials are simulated, for a total of 90{,}000 trials. This number was chosen for two reasons. First, it provides enough repeated realizations per condition to stabilize empirical estimates of \(P_d\), \(P_{fa}\), and AUC under random noise, random target placement, and random target phase. Second, because threshold calibration uses the \(0.999\) empirical quantile of noise-only scores, a large number of samples is required to estimate that upper-tail threshold with acceptable variance. Under the default configuration, each trial contributes 200 valid cells under test, so the dataset contains approximately 18.0 million labeled rows, which is large enough to support stable condition-wise comparisons while remaining computationally tractable on the target hardware.
 
 \subsection{Synthetic Signal Model}
 For each trial, the complex-valued received sample at range-cell index \(k\) is:
@@ -162,6 +163,7 @@ The CUT is valid only if full left/right windows exist:
 
 The engineered feature vector for each valid CUT includes:
 \begin{itemize}
+  \item \texttt{trial\_id}, \texttt{trial\_seed}, and \texttt{cut\_idx} for traceability,
   \item \texttt{cut\_power} \(= p_i\),
   \item \texttt{log\_cut\_power} \(= \log(p_i + 10^{-12})\),
   \item \texttt{train\_mean}, \texttt{train\_median}, \texttt{train\_std},
@@ -174,15 +176,15 @@ The engineered feature vector for each valid CUT includes:
 
 With defaults (\(n=256\), \(n_{train}=24\), \(n_{guard}=4\)), valid CUTs per trial are:
 \begin{equation}
-  n_{valid} = 256 - 2(24+4+1) = 198.
+  n_{valid} = 256 - 2(24+4) = 200.
 \end{equation}
 Expected dataset size under defaults is approximately:
 \begin{equation}
-  90{,}000 \times 198 = 17{,}820{,}000 \text{ rows}.
+  90{,}000 \times 200 = 18{,}000{,}000 \text{ rows}.
 \end{equation}
 
 \subsection{Train/Validation/Test Split}
-After feature assembly, rows are shuffled by a seeded permutation and split into train, validation, and test sets with fractions \(0.70/0.15/0.15\). The current implementation performs a row-wise split rather than a grouped-by-trial split.
+After feature assembly, the dataset is split into train, validation, and test sets with fractions \(0.70/0.15/0.15\) at the \textit{trial} level rather than the row level. Trial IDs are shuffled with a seeded permutation separately within each \((\texttt{snr\_db}, \texttt{interference\_db})\) condition, then all CUT rows from each selected trial are assigned to the same split. This grouped split prevents leakage of neighboring cells from the same simulated trial across train, validation, and test sets while preserving condition balance.
 
 \subsection{Detection Models}
 \subsubsection{CA-CFAR-style Baseline Score}
@@ -229,7 +231,7 @@ Two reporting modes are produced:
 \end{enumerate}
 
 \subsection{Data Analysis}
-The primary analysis compares \(P_d\) at fixed \(P_{fa}\) between CA-CFAR and Random Forest over the full SNR--interference grid. The main descriptive outputs are per-condition tables, ROC curves, \(P_d\) heatmaps, and \(\Delta P_d\) heatmaps. A compact inferential analysis can be formed by modeling detector, SNR, interference, and their interactions, then checking whether detector-by-SNR and detector-by-interference interaction terms support hypotheses H1 and H2. Because the assignment places heavier emphasis on design than on post-midterm statistical reporting, this section specifies the analysis targets and outputs but leaves detailed model-selection and formal significance-testing decisions to the later assignment.
+The primary analysis compares \(P_d\) at fixed \(P_{fa}\) between CA-CFAR and Random Forest over the full SNR--interference grid. The main descriptive outputs are per-condition tables, ROC curves, \(P_d\) heatmaps, and \(\Delta P_d\) heatmaps. In addition, representative easy, mid, and hard conditions are visualized with explicit spectrograms, global FFT magnitude plots, and wavelet scalograms to inspect how target structure and interference manifest in the raw simulated signal domain. A compact inferential analysis can be formed by modeling detector, SNR, interference, and their interactions, then checking whether detector-by-SNR and detector-by-interference interaction terms support hypotheses H1 and H2. Because the assignment places heavier emphasis on design than on post-midterm statistical reporting, this section specifies the analysis targets and outputs but leaves detailed model-selection and formal significance-testing decisions to the later assignment.
 
 \subsection{EDA and Robustness Visualization}
 Baseline EDA (\texttt{src/eda.py}) includes class-balance and feature histograms plus class-conditional score distribution overlays. Enhanced EDA (\texttt{src/eda\_enhanced.py}) includes:
@@ -241,13 +243,19 @@ Baseline EDA (\texttt{src/eda.py}) includes class-balance and feature histograms
   \begin{equation}
     \Delta P_d = P_{d,\text{baseline}} - P_{d,\text{condition}},
   \end{equation}
-  where baseline defaults to highest SNR and lowest interference available in-grid.
+  where baseline defaults to highest SNR and lowest interference available in-grid,
+  \item time-frequency diagnostics generated by \texttt{src/time\_frequency.py}: one explicit spectrogram plus one companion summary panel (power trace, FFT magnitude, and wavelet scalogram) for each representative condition.
 \end{itemize}
 
 \subsection{Execution Interfaces and Runtime Flags}
 \textbf{Local full run:}
 \begin{verbatim}
 ./run_pipeline.sh configs/default.yaml
+\end{verbatim}
+
+\textbf{Local analysis-only rerun (no resimulation or retraining):}
+\begin{verbatim}
+./run_analysis_only.sh configs/default.yaml
 \end{verbatim}
 
 \textbf{Pipeline CLI flags (\texttt{src/pipeline.py}):}
@@ -273,17 +281,24 @@ Outputs are written under \texttt{outputs/} (or configured root) and include:
 \texttt{test\_scored.(parquet|csv)},
 \texttt{metrics\_by\_condition\_cfar.csv},
 \texttt{metrics\_by\_condition\_ml.csv},
-ROC images, condition-sliced \(P_d\) plots, EDA artifacts, and \texttt{summary.txt}.
+ROC images, condition-sliced \(P_d\) plots, detector-comparison plots and tables under \texttt{outputs/analysis/}, EDA artifacts, time-frequency artifacts under \texttt{outputs/eda\_enhanced/time\_frequency/}, cached representative raw examples (\texttt{example\_trials.npz}), and \texttt{summary.txt}.
 
 \subsection{Reproducibility Controls}
 Reproducibility is controlled by:
 \begin{itemize}
   \item global YAML seed,
   \item deterministic per-trial seed expansion for parallel simulation,
+  \item persisted \texttt{trial\_id}, \texttt{trial\_seed}, and \texttt{cut\_idx} columns in the feature table,
   \item fixed Random Forest seed (\texttt{random\_state=0}),
   \item deterministic quantile-based threshold calibration,
-  \item persisted config and output artifacts.
+  \item persisted config and output artifacts, including cached representative trials used for spectrogram and wavelet diagnostics.
 \end{itemize}
+
+\section{Discussion}
+The post-processing stage is organized to support a concise, evidence-driven discussion section. In particular, \texttt{outputs/analysis/delta\_pd\_ml\_minus\_cfar\_heatmap.png} directly summarizes where the learned detector gains or loses relative to CA-CFAR across the full experimental grid, while \texttt{pd\_vs\_interference\_snr\_\*.png} and \texttt{pd\_vs\_snr\_interf\_\*.png} provide targeted slices for interpreting hypotheses H1 and H2. The spectrogram, FFT, and wavelet diagnostics further support qualitative discussion by linking detector performance trends back to the visible structure of target returns and interference patterns in the simulated signal domain.
+
+\section{Conclusion}
+The final conclusion should answer the stated research question by combining three layers of evidence: overall ROC/AUC comparison, condition-wise \(P_d\) advantage surfaces, and robustness slices over SNR and interference. The analysis-only workflow is designed to regenerate these artifacts from existing outputs without rerunning the full experiment, making it easier to revise plots, tables, and narrative structure while keeping the final document aligned with the grading criteria for clarity, logical organization, and relevance of evidence.
 
 \begin{thebibliography}{9}
 \bibitem{numpy}

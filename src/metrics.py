@@ -23,6 +23,8 @@ def threshold_for_fixed_pfa(y_true: np.ndarray, y_score: np.ndarray, pfa_target:
 
 
 def roc_and_auc(y_true: np.ndarray, y_score: np.ndarray):
+    if np.unique(y_true).size < 2:
+        return np.array([0.0, 1.0]), np.array([np.nan, np.nan]), np.array([np.nan, np.nan]), float("nan")
     fpr, tpr, thr = roc_curve(y_true, y_score)
     return fpr, tpr, thr, float(auc(fpr, tpr))
 
@@ -35,7 +37,10 @@ def group_metrics_by_condition(df, score_col: str, pfa_target: float):
     for (snr_db, interf_db), g in df.groupby(["snr_db", "interference_db"]):
         y = g["y"].to_numpy()
         s = g[score_col].to_numpy()
-        thr = threshold_for_fixed_pfa(y, s, pfa_target)
+        try:
+            thr = threshold_for_fixed_pfa(y, s, pfa_target)
+        except ValueError:
+            thr = float("nan")
         pd, pfa = pd_pfa_at_threshold(y, s, thr)
         _, _, _, auc_val = roc_and_auc(y, s)
         out.append({
