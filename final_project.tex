@@ -58,6 +58,9 @@ The benchmark uses a full-factorial design over 9 SNR settings and 5 interferenc
 \end{equation}
 which yields 18.0 million labeled rows in the final feature table.
 
+\subsubsection{Further Experimentation}
+Another full-factorial design was also run with the same 45 environmental conditions, defined by 9 SNR values and 5 interference values. In this case, each condition used 10{,}000 Monte Carlo trials, for a total of 450{,}000 trials. This expanded trial count was chosen to provide high-precision empirical estimates of \(P_d\), \(P_{fa}\), and AUC, particularly in the extreme tails of the noise distributions. This configuration resulted in a dataset of approximately 90.0 million labeled rows. At this scale, high-performance computing resources on the Easley cluster were required to keep feature extraction and model training computationally tractable.
+
 The independent variables are detector type, SNR, and interference power. The primary response is \(P_d\) at fixed \(P_{fa}=10^{-3}\). Secondary responses are AUC, empirical \(P_{fa}\) at the selected threshold, and detector advantage
 \begin{equation}
   \Delta P_d = P_{d,\mathrm{ML}} - P_{d,\mathrm{CFAR}}.
